@@ -1,15 +1,17 @@
-# [Project name]
+# Shadow Hunter Bot
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+لعبة Discord عربية للاختباء والمطاردة، مبنية باستخدام `discord.py`.
 
 ## Run & Operate
 
 - `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
+- `python shadow-hunter-bot/discord_bot.py` — run the Discord bot
 - `pnpm run typecheck` — full typecheck across all packages
 - `pnpm run build` — typecheck + build all packages
 - `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
 - Required env: `DATABASE_URL` — Postgres connection string
+- Required secret: `DISCORD_BOT_TOKEN` — Discord bot token
 
 ## Stack
 
@@ -22,15 +24,18 @@ _Replace the heading above with the project's name, and this line with one sente
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `shadow-hunter-bot/discord_bot.py` — game phases, Discord views, and commands
+- `shadow-hunter-bot/requirements.txt` — Python dependency
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- One active round per Discord server prevents overlapping games and confusing button interactions.
+- Round state is intentionally in memory for a lightweight first version; restarting the process clears active rounds.
+- `DISCORD_BOT_TOKEN` is read at startup from Replit Secrets; `DISCORD_TOKEN` remains a legacy fallback for compatibility.
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+Players join with a button, hiders choose Arabic map locations, and a randomly selected hunter receives a clue and three search attempts.
 
 ## User preferences
 
