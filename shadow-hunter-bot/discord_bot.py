@@ -77,10 +77,18 @@ async def disable_view_buttons_only(
 
 
 class HideView(View):
-    def __init__(self, player: discord.Member) -> None:
+    def __init__(
+        self,
+        player: discord.Member,
+        on_spot_selected: Callable[[discord.Member, str], int],
+    ) -> None:
         super().__init__(timeout=HIDE_SECONDS)
         self.player = player
+        self.on_spot_selected = on_spot_selected
         self.hiding_spot: str | None = None
+        self.teleport_used = False
+        self.teleport_mode = False
+        self.location_buttons: list[Button[View]] = []
         self.message: discord.Message | None = None
 
         for location in MAP_LOCATIONS:
@@ -90,7 +98,18 @@ class HideView(View):
                 custom_id=f"hide:{location}",
             )
             button.callback = self._make_callback(location)
+            self.location_buttons.append(button)
             self.add_item(button)
+
+        teleport_button = Button(
+            label="🌀 نقل (مرة واحدة)",
+            style=discord.ButtonStyle.primary,
+            custom_id="hide:teleport",
+            disabled=True,
+        )
+        teleport_button.callback = self._teleport
+        self.add_item(teleport_button)
+        self.teleport_button = teleport_button
 
     def _make_callback(
         self, location: str
@@ -103,22 +122,89 @@ class HideView(View):
                 )
                 return
 
-            if self.hiding_spot is not None:
+            if self.hiding_spot is not None and not self.teleport_mode:
                 await interaction.response.send_message(
-                    "لقد اخترت مكان اختبائك بالفعل.",
+                    "لقد اخترت مكان اختبائك بالفعل. استخدم زر **النقل** إذا أردت تغييره.",
                     ephemeral=True,
                 )
                 return
 
             self.hiding_spot = location
+            companions = self.on_spot_selected(self.player, location)
+            if self.teleport_mode:
+                self.teleport_mode = False
+                self.teleport_used = True
+                result = (
+                    f"🌀 تم نقلك إلى **{location}**!\n"
+                    f"يوجد معك الآن **{companions}** مختبئين آخرين.\n"
+                    "تم استهلاك قدرة النقل، ولن تؤثر على محاولة الصائد."
+                )
+            else:
+                result = (
+                    f"اختبأت في **{location}**! 🤫\n"
+                    f"يوجد معك الآن **{companions}** مختبئين آخرين.\n"
+                    "يمكنك استخدام النقل مرة واحدة قبل انتهاء الوقت."
+                )
             await interaction.response.send_message(
-                f"اختبأت بنجاح في **{location}**! 🤫",
+                result,
                 ephemeral=True,
             )
-            await disable_view(self, self.message)
-            self.stop()
+            self._update_controls()
+            if self.teleport_used:
+                await disable_view(self, self.message)
+                self.stop()
+            elif self.message is not None:
+                try:
+                    await self.message.edit(view=self)
+                except (discord.NotFound, discord.HTTPException):
+                    logger.debug("Could not update the hiding panel", exc_info=True)
 
         return callback
+
+    async def _teleport(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.player.id:
+            await interaction.response.send_message(
+                "هذه الرسالة الخاصة ليست مخصصة لك.",
+                ephemeral=True,
+            )
+            return
+
+        if self.hiding_spot is None:
+            await interaction.response.send_message(
+                "اختر مكان اختبائك أولاً قبل استخدام النقل.",
+                ephemeral=True,
+            )
+            return
+
+        if self.teleport_used:
+            await interaction.response.send_message(
+                "استخدمت قدرة النقل بالفعل.",
+                ephemeral=True,
+            )
+            return
+
+        self.teleport_mode = True
+        self.teleport_button.disabled = True
+        for location_button in self.location_buttons:
+            location_button.disabled = False
+
+        await interaction.response.send_message(
+            "🌀 اختر مكانك الجديد الآن. هذه قدرتك الوحيدة على النقل.",
+            ephemeral=True,
+        )
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except (discord.NotFound, discord.HTTPException):
+                logger.debug("Could not open the teleport controls", exc_info=True)
+
+    def _update_controls(self) -> None:
+        location_disabled = self.hiding_spot is not None and not self.teleport_mode
+        for location_button in self.location_buttons:
+            location_button.disabled = location_disabled
+        self.teleport_button.disabled = (
+            self.hiding_spot is None or self.teleport_used or self.teleport_mode
+        )
 
     async def on_timeout(self) -> None:
         await disable_view(self, self.message)
@@ -384,10 +470,10 @@ class JoinView(View):
         embed.add_field(
             name="شرح اللعبة",
             value=(
-                f"يتم اختيار صائد واحد، وتظهر الأدوار للجميع. تصل أماكن "
-                f"الاختباء للمختبئين في لوحة مخفية داخل نفس الروم لمدة "
-                f"**{HIDE_SECONDS} ثانية**، ثم يحصل الصائد على تلميح ومحاولة "
-                f"تفتيش واحدة وقدرة رادار واحدة."
+                f"يتم اختيار صائد واحد سراً. يضغط كل لاعب الزر ليظهر دوره "
+                f"له وحده في لوحة مخفية داخل نفس الروم. يختار المختبئون "
+                f"أماكنهم لمدة **{HIDE_SECONDS} ثانية**، ثم يحصل الصائد "
+                f"على تلميح ومحاولة تفتيش واحدة وقدرة رادار واحدة."
             ),
             inline=False,
         )
@@ -462,6 +548,7 @@ async def run_round(
         hunter = random.choice(players)
         hiders = [player for player in players if player != hunter]
         hide_views: dict[discord.Member, HideView] = {}
+        hiding_spots: dict[discord.Member, str] = {}
 
         async def store_hide_view(
             player: discord.Member, view: View
@@ -469,18 +556,42 @@ async def run_round(
             if isinstance(view, HideView):
                 hide_views[player] = view
 
+        def record_hiding_spot(player: discord.Member, location: str) -> int:
+            hiding_spots[player] = location
+            return sum(
+                player_location == location
+                for player_location in hiding_spots.values()
+            ) - 1
+
         hide_access = PrivateAccessView(
-            allowed_players=hiders,
+            allowed_players=players,
             build_private_view=lambda player: (
                 discord.Embed(
-                    title="🤫 اختر مكان اختبائك",
-                    description=(
-                        f"لديك **{HIDE_SECONDS} ثانية**. اختر مكاناً واحداً فقط.\n"
-                        "هذه اللوحة مخفية داخل الروم ولا يراها إلا أنت."
+                    title=(
+                        "👹 دورك: الصائد"
+                        if player == hunter
+                        else "🤫 دورك: مختبئ"
                     ),
-                    color=discord.Color.green(),
+                    description=(
+                        "انتظر حتى تنتهي مرحلة الاختباء، ثم ستظهر لك لوحة "
+                        "الصيد."
+                        if player == hunter
+                        else (
+                            f"لديك **{HIDE_SECONDS} ثانية**. اختر مكاناً واحداً "
+                            "فقط.\nهذه اللوحة مخفية داخل الروم ولا يراها إلا أنت."
+                        )
+                    ),
+                    color=(
+                        discord.Color.red()
+                        if player == hunter
+                        else discord.Color.green()
+                    ),
                 ),
-                HideView(player),
+                (
+                    View(timeout=HIDE_SECONDS)
+                    if player == hunter
+                    else HideView(player, record_hiding_spot)
+                ),
             ),
             on_revealed=lambda player, view: store_hide_view(
                 player, view
@@ -491,19 +602,11 @@ async def run_round(
             embed=discord.Embed(
                 title="🌑 بدأت جولة صائد الظلال",
                 description=(
-                    "تم اختيار الأدوار لهذه الجولة، والأدوار ظاهرة للجميع.\n"
-                    f"المختبئون: اضغطوا الزر أدناه لإظهار لوحة الاختباء "
-                    f"المخفية لمدة **{HIDE_SECONDS} ثانية**.\n"
-                    "بعدها سيحصل الصائد على تلميح ومحاولة واحدة فقط في لوحة مخفية."
+                    "تم اختيار الأدوار سراً.\n"
+                    "اضغط الزر ليظهر دورك لك وحدك داخل نفس الروم.\n"
+                    f"المختبئون يملكون **{HIDE_SECONDS} ثانية** لاختيار مكانهم."
                 ),
                 color=discord.Color.dark_purple(),
-            ).add_field(
-                name="الأدوار",
-                value=(
-                    f"👹 **الصائد:** {hunter.mention}\n"
-                    f"🤫 **المختبئون:** {', '.join(player.mention for player in hiders)}"
-                ),
-                inline=False,
             ).add_field(
                 name="المشاركون",
                 value="\n".join(player.mention for player in players),
@@ -516,11 +619,13 @@ async def run_round(
         for view in hide_views.values():
             await disable_view(view, view.message)
             view.stop()
-        hiding_spots = {
-            player: view.hiding_spot
-            for player, view in hide_views.items()
-            if view.hiding_spot is not None
-        }
+        hiding_spots.update(
+            {
+                player: view.hiding_spot
+                for player, view in hide_views.items()
+                if view.hiding_spot is not None
+            }
+        )
 
         if not hiding_spots:
             await ctx.send("لم يختبئ أحد! انتهت اللعبة.")
@@ -545,6 +650,9 @@ async def run_round(
             if isinstance(view, HuntView):
                 hunt_views.append(view)
                 hunt_opened.set()
+                await ctx.send(
+                    "🔎 دخل الصائد مرحلة الصيد. لوحة الصيد ظاهرة له وحده الآن."
+                )
 
         hunt_access = PrivateAccessView(
             allowed_players=[hunter],
