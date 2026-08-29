@@ -29,7 +29,7 @@ MIN_PLAYERS: Final = 2
 JOIN_SECONDS: Final = 15
 HIDE_SECONDS: Final = 20
 HUNT_SECONDS: Final = 45
-HUNT_ATTEMPTS: Final = 3
+HUNT_ATTEMPTS: Final = 1
 
 MAP_LOCATIONS: Final[dict[str, str]] = {
     "المطبخ 🍳": "سمعت صوت أواني تتصادم ورائحة طعام...",
@@ -60,10 +60,10 @@ async def disable_view(view: View, message: discord.Message | None) -> None:
 
 
 class HideView(View):
-    def __init__(self, players: list[discord.Member]) -> None:
+    def __init__(self, player: discord.Member) -> None:
         super().__init__(timeout=HIDE_SECONDS)
-        self.players = set(players)
-        self.hiding_spots: dict[discord.Member, str] = {}
+        self.player = player
+        self.hiding_spot: str | None = None
         self.message: discord.Message | None = None
 
         for location in MAP_LOCATIONS:
@@ -79,18 +79,27 @@ class HideView(View):
         self, location: str
     ) -> Callable[[discord.Interaction], Awaitable[None]]:
         async def callback(interaction: discord.Interaction) -> None:
-            if interaction.user not in self.players:
+            if interaction.user.id != self.player.id:
                 await interaction.response.send_message(
-                    "أنت لست مشاركاً في هذه الجولة!",
+                    "هذه الرسالة الخاصة ليست مخصصة لك.",
                     ephemeral=True,
                 )
                 return
 
-            self.hiding_spots[interaction.user] = location
+            if self.hiding_spot is not None:
+                await interaction.response.send_message(
+                    "لقد اخترت مكان اختبائك بالفعل.",
+                    ephemeral=True,
+                )
+                return
+
+            self.hiding_spot = location
             await interaction.response.send_message(
                 f"اختبأت بنجاح في **{location}**! 🤫",
                 ephemeral=True,
             )
+            await disable_view(self, self.message)
+            self.stop()
 
         return callback
 
@@ -162,22 +171,22 @@ class HuntView(View):
             remaining = set(self.hiding_spots) - self.caught_players
             if not remaining:
                 content += "\n\n🎉 **فاز الصائد!** لقد تم الإمساك بجميع المختبئين!"
-                await self._finish()
             elif self.attempts_left <= 0:
                 survivors = ", ".join(player.mention for player in remaining)
                 content += (
                     f"\n\n🏆 **انتهت المحاولات!** فاز المختبئون الناجون: {survivors}"
                 )
-                await self._finish()
+
+            if not remaining or self.attempts_left <= 0:
+                self.finished = True
+                for item in self.children:
+                    if isinstance(item, Button):
+                        item.disabled = True
+                self.stop()
 
             await interaction.response.edit_message(content=content, view=self)
 
         return callback
-
-    async def _finish(self) -> None:
-        self.finished = True
-        await disable_view(self, self.message)
-        self.stop()
 
     async def on_timeout(self) -> None:
         if not self.finished:
@@ -208,6 +217,39 @@ class JoinView(View):
         self.message: discord.Message | None = None
         self.on_round_finished = on_round_finished
         self.round_started = False
+
+    def build_embed(self) -> discord.Embed:
+        participants = (
+            "\n".join(
+                f"{index}. {player.mention}"
+                for index, player in enumerate(self.players, start=1)
+            )
+            or "لا يوجد مشاركون حتى الآن."
+        )
+        embed = discord.Embed(
+            title="🎮 صائد الظلال",
+            description=(
+                f"اضغط على زر الانضمام خلال **{JOIN_SECONDS} ثانية**.\n"
+                "بعدها سيختبئ اللاعبون في أماكن سرية، ويحاول الصائد العثور عليهم."
+            ),
+            color=discord.Color.dark_purple(),
+        )
+        embed.add_field(
+            name=f"المشاركون ({len(self.players)}/{MAX_PLAYERS})",
+            value=participants,
+            inline=False,
+        )
+        embed.add_field(
+            name="شرح اللعبة",
+            value=(
+                f"يتم اختيار صائد واحد سراً. تصل أماكن الاختباء للمختبئين "
+                f"في الرسائل الخاصة لمدة **{HIDE_SECONDS} ثانية**، ثم يحصل الصائد "
+                f"على تلميح ومحاولة تفتيش واحدة فقط."
+            ),
+            inline=False,
+        )
+        embed.set_footer(text="لا تشارك مكان اختبائك مع أي لاعب آخر.")
+        return embed
 
     @discord.ui.button(
         label="انضمام للعبة 👥",
@@ -245,6 +287,11 @@ class JoinView(View):
             f"تم انضمامك بنجاح! ({len(self.players)}/{MAX_PLAYERS})",
             ephemeral=True,
         )
+        if self.message is not None:
+            try:
+                await self.message.edit(embed=self.build_embed(), view=self)
+            except (discord.NotFound, discord.HTTPException):
+                logger.debug("Could not update the participant embed", exc_info=True)
 
     async def on_timeout(self) -> None:
         await disable_view(self, self.message)
@@ -273,43 +320,110 @@ async def run_round(
         hiders = [player for player in players if player != hunter]
 
         await ctx.send(
-            f"👹 الصائد في هذه الجولة هو: {hunter.mention}!\n"
-            f"👀 يا مختبئون ({', '.join(player.mention for player in hiders)})، "
-            f"لديكم {HIDE_SECONDS} ثانية للاختباء!"
+            embed=discord.Embed(
+                title="🌑 بدأت جولة صائد الظلال",
+                description=(
+                    "تم اختيار الأدوار سراً.\n"
+                    f"أرسلت تعليمات الاختباء للمختبئين في الرسائل الخاصة لمدة "
+                    f"**{HIDE_SECONDS} ثانية**.\n"
+                    "بعدها سيحصل الصائد على تلميح ومحاولة واحدة فقط."
+                ),
+                color=discord.Color.dark_purple(),
+            ).add_field(
+                name="المشاركون",
+                value="\n".join(player.mention for player in players),
+                inline=False,
+            )
         )
 
-        hide_view = HideView(hiders)
-        hide_message = await ctx.send(
-            "اختر مكان اختبائك بحذر:",
-            view=hide_view,
-        )
-        hide_view.message = hide_message
-        await hide_view.wait()
+        hide_views: dict[discord.Member, HideView] = {}
+        failed_hiders: list[discord.Member] = []
+        for hider in hiders:
+            hide_view = HideView(hider)
+            try:
+                hide_view.message = await hider.send(
+                    embed=discord.Embed(
+                        title="🤫 اختر مكان اختبائك",
+                        description=(
+                            f"لديك **{HIDE_SECONDS} ثانية**. اختر مكاناً واحداً فقط.\n"
+                            "هذه الرسالة خاصة بك ولن يرى الصائد اختيارك."
+                        ),
+                        color=discord.Color.green(),
+                    ),
+                    view=hide_view,
+                )
+                hide_views[hider] = hide_view
+            except discord.Forbidden:
+                failed_hiders.append(hider)
 
-        if not hide_view.hiding_spots:
+        if failed_hiders:
+            await ctx.send(
+                "❌ تعذر إرسال الرسائل الخاصة لبعض المختبئين. "
+                "يجب تفعيل الرسائل الخاصة ثم بدء جولة جديدة."
+            )
+            for view in hide_views.values():
+                view.stop()
+            return
+
+        await asyncio.gather(*(view.wait() for view in hide_views.values()))
+        hiding_spots = {
+            player: view.hiding_spot
+            for player, view in hide_views.items()
+            if view.hiding_spot is not None
+        }
+
+        if not hiding_spots:
             await ctx.send("لم يختبئ أحد! انتهت اللعبة.")
             return
 
-        silent_players = set(hiders) - set(hide_view.hiding_spots)
+        silent_players = set(hiders) - set(hiding_spots)
         if silent_players:
-            names = ", ".join(player.mention for player in silent_players)
-            await ctx.send(f"خرج هؤلاء اللاعبين من الجولة لعدم اختيار مكان: {names}")
+            await ctx.send(
+                "⏰ انتهى وقت الاختباء. اللاعبون الذين لم يختاروا مكاناً "
+                "خرجوا من الجولة."
+            )
 
-        used_locations = list(set(hide_view.hiding_spots.values()))
+        used_locations = list(set(hiding_spots.values()))
         clue_location = random.choice(used_locations)
         clue = MAP_LOCATIONS[clue_location]
-        await ctx.send(
-            f"🕯️ **تلميح للصائد:** *\"{clue}\"*\n\n"
-            f"يا {hunter.mention} لديك {HUNT_ATTEMPTS} محاولات للتفتيش:"
-        )
+        hunt_view = HuntView(hunter, hiding_spots)
+        try:
+            hunt_view.message = await hunter.send(
+                embed=discord.Embed(
+                    title="👹 أنت الصائد",
+                    description=(
+                        f"🕯️ **التلميح:** *\"{clue}\"*\n\n"
+                        f"لديك **محاولة واحدة فقط** للتفتيش. اختر مكاناً الآن."
+                    ),
+                    color=discord.Color.red(),
+                ),
+                view=hunt_view,
+            )
+        except discord.Forbidden:
+            await ctx.send(
+                "❌ تعذر إرسال رسالة الصائد الخاصة. "
+                "يجب تفعيل الرسائل الخاصة ثم بدء جولة جديدة."
+            )
+            hunt_view.stop()
+            return
 
-        hunt_view = HuntView(hunter, hide_view.hiding_spots)
-        hunt_message = await ctx.send(
-            "اختر مكاناً للتفتيش فيه:",
-            view=hunt_view,
-        )
-        hunt_view.message = hunt_message
         await hunt_view.wait()
+
+        remaining = set(hiding_spots) - hunt_view.caught_players
+        result_embed = discord.Embed(
+            title="🏁 انتهت جولة صائد الظلال",
+            color=discord.Color.gold() if remaining else discord.Color.red(),
+        )
+        if remaining:
+            result_embed.description = "🏆 فاز المختبئون الناجون!"
+            result_embed.add_field(
+                name="الناجون",
+                value=", ".join(player.mention for player in remaining),
+                inline=False,
+            )
+        else:
+            result_embed.description = "🎉 فاز الصائد! تم العثور على جميع المختبئين."
+        await ctx.send(embed=result_embed)
     finally:
         await on_round_finished()
 
@@ -340,8 +454,7 @@ async def start_game(ctx: commands.Context[commands.Bot]) -> None:
     join_view = JoinView(ctx, release_guild)
     try:
         join_view.message = await ctx.send(
-            "🎮 **بدأت لعبة صائد الظلال!**\n"
-            f"اضغط على الزر خلال {JOIN_SECONDS} ثانية للانضمام للمواجهة!",
+            embed=join_view.build_embed(),
             view=join_view,
         )
     except Exception:
