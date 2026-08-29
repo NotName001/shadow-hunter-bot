@@ -59,6 +59,23 @@ async def disable_view(view: View, message: discord.Message | None) -> None:
             logger.debug("Could not update an expired game message", exc_info=True)
 
 
+async def disable_view_buttons_only(
+    view: View,
+    buttons: list[Button[View]],
+    message: discord.Message | None,
+) -> None:
+    """Disable a subset of buttons without hiding the rest of a private panel."""
+
+    for button in buttons:
+        button.disabled = True
+
+    if message is not None:
+        try:
+            await message.edit(view=view)
+        except (discord.NotFound, discord.HTTPException):
+            logger.debug("Could not update the private game panel", exc_info=True)
+
+
 class HideView(View):
     def __init__(self, player: discord.Member) -> None:
         super().__init__(timeout=HIDE_SECONDS)
@@ -182,16 +199,28 @@ class HuntView(View):
         self.hiding_spots = hiding_spots
         self.attempts_left = HUNT_ATTEMPTS
         self.caught_players: set[discord.Member] = set()
+        self.radar_used = False
+        self.radar_buttons: list[Button[View]] = []
         self.message: discord.Message | None = None
         self.finished = False
 
         for location in MAP_LOCATIONS:
             button = Button(
-                label=location,
+                label=f"تفتيش: {location}",
                 style=discord.ButtonStyle.danger,
-                custom_id=f"hunt:{location}",
+                custom_id=f"hunt:search:{location}",
             )
             button.callback = self._make_callback(location)
+            self.add_item(button)
+
+        for location in MAP_LOCATIONS:
+            button = Button(
+                label=f"رادار: {location}",
+                style=discord.ButtonStyle.primary,
+                custom_id=f"hunt:radar:{location}",
+            )
+            button.callback = self._make_radar_callback(location)
+            self.radar_buttons.append(button)
             self.add_item(button)
 
     def _make_callback(
@@ -252,6 +281,55 @@ class HuntView(View):
 
         return callback
 
+    def _make_radar_callback(
+        self, location: str
+    ) -> Callable[[discord.Interaction], Awaitable[None]]:
+        async def callback(interaction: discord.Interaction) -> None:
+            if interaction.user != self.hunter:
+                await interaction.response.send_message(
+                    "وحدها العين الكاشفة (الصائد) يمكنها استخدام الرادار!",
+                    ephemeral=True,
+                )
+                return
+
+            if self.finished:
+                await interaction.response.send_message(
+                    "انتهت هذه الجولة بالفعل.",
+                    ephemeral=True,
+                )
+                return
+
+            if self.radar_used:
+                await interaction.response.send_message(
+                    "استخدمت قدرة الرادار بالفعل.",
+                    ephemeral=True,
+                )
+                return
+
+            self.radar_used = True
+            for radar_button in self.radar_buttons:
+                radar_button.disabled = True
+
+            found = any(
+                player_location == location
+                for player_location in self.hiding_spots.values()
+            )
+            if found:
+                result = (
+                    f"📡 **الرادار التقط حركة!** يوجد مختبئ واحد أو أكثر "
+                    f"في **{location}**.\nتم استهلاك قدرة الرادار."
+                )
+            else:
+                result = (
+                    f"📡 **الرادار:** لا يوجد أحد هنا في **{location}**.\n"
+                    "تم استهلاك قدرة الرادار."
+                )
+
+            await interaction.response.send_message(result, ephemeral=True)
+            await disable_view_buttons_only(self, self.radar_buttons, self.message)
+
+        return callback
+
     async def on_timeout(self) -> None:
         if not self.finished:
             self.finished = True
@@ -306,9 +384,10 @@ class JoinView(View):
         embed.add_field(
             name="شرح اللعبة",
             value=(
-                f"يتم اختيار صائد واحد سراً. تصل أماكن الاختباء للمختبئين "
-                f"في لوحة مخفية داخل نفس الروم لمدة **{HIDE_SECONDS} ثانية**، "
-                f"ثم يحصل الصائد على تلميح ومحاولة تفتيش واحدة فقط."
+                f"يتم اختيار صائد واحد، وتظهر الأدوار للجميع. تصل أماكن "
+                f"الاختباء للمختبئين في لوحة مخفية داخل نفس الروم لمدة "
+                f"**{HIDE_SECONDS} ثانية**، ثم يحصل الصائد على تلميح ومحاولة "
+                f"تفتيش واحدة وقدرة رادار واحدة."
             ),
             inline=False,
         )
@@ -412,12 +491,19 @@ async def run_round(
             embed=discord.Embed(
                 title="🌑 بدأت جولة صائد الظلال",
                 description=(
-                    "تم اختيار الأدوار سراً.\n"
+                    "تم اختيار الأدوار لهذه الجولة، والأدوار ظاهرة للجميع.\n"
                     f"المختبئون: اضغطوا الزر أدناه لإظهار لوحة الاختباء "
                     f"المخفية لمدة **{HIDE_SECONDS} ثانية**.\n"
                     "بعدها سيحصل الصائد على تلميح ومحاولة واحدة فقط في لوحة مخفية."
                 ),
                 color=discord.Color.dark_purple(),
+            ).add_field(
+                name="الأدوار",
+                value=(
+                    f"👹 **الصائد:** {hunter.mention}\n"
+                    f"🤫 **المختبئون:** {', '.join(player.mention for player in hiders)}"
+                ),
+                inline=False,
             ).add_field(
                 name="المشاركون",
                 value="\n".join(player.mention for player in players),
