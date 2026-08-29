@@ -107,6 +107,70 @@ class HideView(View):
         await disable_view(self, self.message)
 
 
+class PrivateAccessView(View):
+    """Public entry button that opens a private ephemeral game panel."""
+
+    def __init__(
+        self,
+        allowed_players: list[discord.Member],
+        build_private_view: Callable[
+            [discord.Member], tuple[discord.Embed, View]
+        ],
+        on_revealed: Callable[[discord.Member, View], Awaitable[None]],
+        timeout: float,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.allowed_player_ids = {player.id for player in allowed_players}
+        self.build_private_view = build_private_view
+        self.on_revealed = on_revealed
+        self.message: discord.Message | None = None
+        self.revealed_player_ids: set[int] = set()
+
+    @discord.ui.button(
+        label="إظهار التعليمات الخاصة",
+        style=discord.ButtonStyle.primary,
+        custom_id="shadow-hunter:private-access",
+    )
+    async def reveal(
+        self,
+        interaction: discord.Interaction,
+        button: Button[View],
+    ) -> None:
+        if not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message(
+                "هذه اللعبة متاحة داخل السيرفر فقط.",
+                ephemeral=True,
+            )
+            return
+
+        if interaction.user.id not in self.allowed_player_ids:
+            await interaction.response.send_message(
+                "هذه التعليمات ليست مخصصة لك.",
+                ephemeral=True,
+            )
+            return
+
+        if interaction.user.id in self.revealed_player_ids:
+            await interaction.response.send_message(
+                "لقد أظهرت تعليماتك الخاصة بالفعل.",
+                ephemeral=True,
+            )
+            return
+
+        embed, private_view = self.build_private_view(interaction.user)
+        self.revealed_player_ids.add(interaction.user.id)
+        await interaction.response.send_message(
+            embed=embed,
+            view=private_view,
+            ephemeral=True,
+        )
+        private_view.message = await interaction.original_response()
+        await self.on_revealed(interaction.user, private_view)
+
+    async def on_timeout(self) -> None:
+        await disable_view(self, self.message)
+
+
 class HuntView(View):
     def __init__(
         self,
@@ -243,8 +307,8 @@ class JoinView(View):
             name="شرح اللعبة",
             value=(
                 f"يتم اختيار صائد واحد سراً. تصل أماكن الاختباء للمختبئين "
-                f"في الرسائل الخاصة لمدة **{HIDE_SECONDS} ثانية**، ثم يحصل الصائد "
-                f"على تلميح ومحاولة تفتيش واحدة فقط."
+                f"في لوحة مخفية داخل نفس الروم لمدة **{HIDE_SECONDS} ثانية**، "
+                f"ثم يحصل الصائد على تلميح ومحاولة تفتيش واحدة فقط."
             ),
             inline=False,
         )
@@ -318,54 +382,54 @@ async def run_round(
     try:
         hunter = random.choice(players)
         hiders = [player for player in players if player != hunter]
+        hide_views: dict[discord.Member, HideView] = {}
 
-        await ctx.send(
+        async def store_hide_view(
+            player: discord.Member, view: View
+        ) -> None:
+            if isinstance(view, HideView):
+                hide_views[player] = view
+
+        hide_access = PrivateAccessView(
+            allowed_players=hiders,
+            build_private_view=lambda player: (
+                discord.Embed(
+                    title="🤫 اختر مكان اختبائك",
+                    description=(
+                        f"لديك **{HIDE_SECONDS} ثانية**. اختر مكاناً واحداً فقط.\n"
+                        "هذه اللوحة مخفية داخل الروم ولا يراها إلا أنت."
+                    ),
+                    color=discord.Color.green(),
+                ),
+                HideView(player),
+            ),
+            on_revealed=lambda player, view: store_hide_view(
+                player, view
+            ),
+            timeout=HIDE_SECONDS,
+        )
+        hide_access.message = await ctx.send(
             embed=discord.Embed(
                 title="🌑 بدأت جولة صائد الظلال",
                 description=(
                     "تم اختيار الأدوار سراً.\n"
-                    f"أرسلت تعليمات الاختباء للمختبئين في الرسائل الخاصة لمدة "
-                    f"**{HIDE_SECONDS} ثانية**.\n"
-                    "بعدها سيحصل الصائد على تلميح ومحاولة واحدة فقط."
+                    f"المختبئون: اضغطوا الزر أدناه لإظهار لوحة الاختباء "
+                    f"المخفية لمدة **{HIDE_SECONDS} ثانية**.\n"
+                    "بعدها سيحصل الصائد على تلميح ومحاولة واحدة فقط في لوحة مخفية."
                 ),
                 color=discord.Color.dark_purple(),
             ).add_field(
                 name="المشاركون",
                 value="\n".join(player.mention for player in players),
                 inline=False,
-            )
+            ),
+            view=hide_access,
         )
 
-        hide_views: dict[discord.Member, HideView] = {}
-        failed_hiders: list[discord.Member] = []
-        for hider in hiders:
-            hide_view = HideView(hider)
-            try:
-                hide_view.message = await hider.send(
-                    embed=discord.Embed(
-                        title="🤫 اختر مكان اختبائك",
-                        description=(
-                            f"لديك **{HIDE_SECONDS} ثانية**. اختر مكاناً واحداً فقط.\n"
-                            "هذه الرسالة خاصة بك ولن يرى الصائد اختيارك."
-                        ),
-                        color=discord.Color.green(),
-                    ),
-                    view=hide_view,
-                )
-                hide_views[hider] = hide_view
-            except discord.Forbidden:
-                failed_hiders.append(hider)
-
-        if failed_hiders:
-            await ctx.send(
-                "❌ تعذر إرسال الرسائل الخاصة لبعض المختبئين. "
-                "يجب تفعيل الرسائل الخاصة ثم بدء جولة جديدة."
-            )
-            for view in hide_views.values():
-                view.stop()
-            return
-
-        await asyncio.gather(*(view.wait() for view in hide_views.values()))
+        await asyncio.sleep(HIDE_SECONDS)
+        for view in hide_views.values():
+            await disable_view(view, view.message)
+            view.stop()
         hiding_spots = {
             player: view.hiding_spot
             for player, view in hide_views.items()
@@ -386,27 +450,58 @@ async def run_round(
         used_locations = list(set(hiding_spots.values()))
         clue_location = random.choice(used_locations)
         clue = MAP_LOCATIONS[clue_location]
-        hunt_view = HuntView(hunter, hiding_spots)
-        try:
-            hunt_view.message = await hunter.send(
-                embed=discord.Embed(
+        hunt_views: list[HuntView] = []
+        hunt_opened = asyncio.Event()
+
+        async def store_hunt_view(
+            _player: discord.Member, view: View
+        ) -> None:
+            if isinstance(view, HuntView):
+                hunt_views.append(view)
+                hunt_opened.set()
+
+        hunt_access = PrivateAccessView(
+            allowed_players=[hunter],
+            build_private_view=lambda _player: (
+                discord.Embed(
                     title="👹 أنت الصائد",
                     description=(
                         f"🕯️ **التلميح:** *\"{clue}\"*\n\n"
-                        f"لديك **محاولة واحدة فقط** للتفتيش. اختر مكاناً الآن."
+                        "لديك **محاولة واحدة فقط** للتفتيش. "
+                        "هذه اللوحة مخفية ولا يراها إلا أنت."
                     ),
                     color=discord.Color.red(),
                 ),
-                view=hunt_view,
+                HuntView(hunter, hiding_spots),
+            ),
+            on_revealed=store_hunt_view,
+            timeout=HUNT_SECONDS,
+        )
+        hunt_access.message = await ctx.send(
+            embed=discord.Embed(
+                title="🔎 بدأت مرحلة الصيد",
+                description=(
+                    "الصائد فقط يضغط الزر لإظهار لوحة الصيد المخفية.\n"
+                    "لدى الصائد محاولة واحدة."
+                ),
+                color=discord.Color.red(),
+            ),
+            view=hunt_access,
+        )
+        try:
+            await asyncio.wait_for(
+                hunt_opened.wait(),
+                timeout=HUNT_SECONDS,
             )
-        except discord.Forbidden:
-            await ctx.send(
-                "❌ تعذر إرسال رسالة الصائد الخاصة. "
-                "يجب تفعيل الرسائل الخاصة ثم بدء جولة جديدة."
-            )
-            hunt_view.stop()
+        except asyncio.TimeoutError:
+            hunt_access.stop()
+            await disable_view(hunt_access, hunt_access.message)
+
+        if not hunt_views:
+            await ctx.send("⏰ انتهى وقت الصائد قبل إظهار لوحة الصيد.")
             return
 
+        hunt_view = hunt_views[0]
         await hunt_view.wait()
 
         remaining = set(hiding_spots) - hunt_view.caught_players
