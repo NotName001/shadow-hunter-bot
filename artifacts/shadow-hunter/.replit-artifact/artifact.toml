@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Shadow Hunter Bot"
+description = "A deployable Arabic Discord hide-and-seek game bot with a public health endpoint for uptime monitoring."
+version = "1.0.0"
+id = "artifacts/shadow-hunter"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/", "/health" ]
+localPort = 22505
+
+[services.development]
+run = "pnpm --filter @workspace/shadow-hunter run dev"
+
+[services.production]
+
+[services.production.run]
+args = [ "python", "main.py" ]
+
+[services.production.run.env]
+PORT = "22505"
+PYTHONUNBUFFERED = "1"
+
+[services.production.health.startup]
+path = "/health"
+
+[services.env]
+PORT = "22505"
+BASE_PATH = "/"
