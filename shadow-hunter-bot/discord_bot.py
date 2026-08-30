@@ -32,9 +32,10 @@ MAX_CONFIGURED_HUNTERS: Final = 5
 JOIN_SECONDS: Final = 15
 HIDE_SECONDS: Final = 20
 HUNT_SECONDS: Final = 45
-HUNT_ATTEMPTS: Final = 1
+HUNT_ATTEMPTS: Final = 2
 TRAVEL_SECONDS: Final = 5
 BLOCKED_PATH_CHANCE: Final = 0.10
+ESCAPE_SUCCESS_CHANCE: Final = 0.40
 
 MAPS: Final[dict[str, dict[str, str]]] = {
     "القصر 🏰": {
@@ -328,7 +329,7 @@ class EscapeView(View):
         player: discord.Member,
         current_location: str,
         locations: dict[str, str],
-        on_escape: Callable[[discord.Member, str], bool],
+        on_escape: Callable[[discord.Member, str], str],
     ) -> None:
         super().__init__(timeout=TRAVEL_SECONDS)
         self.player = player
@@ -366,7 +367,8 @@ class EscapeView(View):
                 )
                 return
 
-            if not self.on_escape(self.player, location):
+            escape_result = self.on_escape(self.player, location)
+            if escape_result == "unavailable":
                 await interaction.response.send_message(
                     "لم تعد قدرة تغيير المكان متاحة.",
                     ephemeral=True,
@@ -377,11 +379,19 @@ class EscapeView(View):
             for item in self.children:
                 if isinstance(item, Button):
                     item.disabled = True
-            await interaction.response.edit_message(
-                content=(
+            if escape_result == "success":
+                content = (
                     f"🛟 نجوت! غيّرت مكانك إلى **{location}**.\n"
                     "استخدمت قدرة تغيير المكان ولن يستهلك ذلك محاولة الصائد."
-                ),
+                )
+            else:
+                content = (
+                    "💥 فشل الهروب هذه المرة! بقيت في مكانك الأصلي، "
+                    f"ونسبة نجاح الهروب كانت {ESCAPE_SUCCESS_CHANCE:.0%}.\n"
+                    "سيستمر الصائد في الوصول إلى الموقع."
+                )
+            await interaction.response.edit_message(
+                content=content,
                 view=self,
             )
             self.stop()
@@ -527,24 +537,35 @@ class HuntView(View):
                 content += (
                     f"\n\n🏆 **انتهت المحاولات!** فاز المختبئون الناجون: {survivors}"
                 )
+            else:
+                content += (
+                    f"\n\n🔁 تبقت للصائد **{self.attempts_left}** محاولات "
+                    "ويمكنه تفتيش مكان آخر."
+                )
 
             if found:
                 await self.on_hunter_event(
                     f"💥 وصل الصائد إلى **{location}** وتم العثور على "
-                    f"**{len(found)}** مختبئ."
+                    f"**{len(found)}** مختبئ. "
+                    f"المتبقي له: **{self.attempts_left}** محاولات."
                 )
             else:
                 await self.on_hunter_event(
-                    f"🌫️ وصل الصائد إلى **{location}**، لكن المكان كان فارغاً."
+                    f"🌫️ وصل الصائد إلى **{location}**، لكن المكان كان فارغاً. "
+                    f"المتبقي له: **{self.attempts_left}** محاولات."
                 )
 
-            self.finished = True
-            for item in self.children:
-                if isinstance(item, Button):
-                    item.disabled = True
-            self.stop()
-            if not remaining:
-                await self.on_all_hiders_found()
+            self.is_traveling = False
+            if not remaining or self.attempts_left <= 0:
+                self.finished = True
+                for item in self.children:
+                    if isinstance(item, Button):
+                        item.disabled = True
+                self.stop()
+                if not remaining:
+                    await self.on_all_hiders_found()
+            else:
+                self._restore_controls()
             await self._edit_private_panel(content)
 
         return callback
@@ -674,7 +695,7 @@ class JoinView(View):
                 "بترتيب عشوائي. يضغط كل لاعب الزر ليظهر دوره له وحده "
                 f"في لوحة مخفية داخل نفس الروم. يختار المختبئون أماكنهم "
                 f"لمدة **{HIDE_SECONDS} ثانية**، ثم يحصل الصائد على تلميح "
-                "ومحاولة تفتيش واحدة وقدرة رادار واحدة."
+                f"و**{HUNT_ATTEMPTS} محاولتين** وقدرة رادار واحدة."
             ),
             inline=False,
         )
@@ -874,12 +895,14 @@ async def run_round(
                 view.finished = True
                 view.stop()
 
-    def move_hider(player: discord.Member, location: str) -> bool:
+    def move_hider(player: discord.Member, location: str) -> str:
         if player.id in escape_used:
-            return False
+            return "unavailable"
         escape_used.add(player.id)
+        if random.random() >= ESCAPE_SUCCESS_CHANCE:
+            return "failed"
         hiding_spots[player] = location
-        return True
+        return "success"
 
     async def notify_hiders_of_departure(location: str) -> None:
         for player, player_location in list(hiding_spots.items()):
@@ -945,7 +968,8 @@ async def run_round(
                 title=f"👹 أنت الصائد | {map_name}",
                 description=(
                     f"🕯️ **التلميح:** *\"{clue}\"*\n\n"
-                    "لديك **محاولة واحدة فقط** للتفتيش، وقدرة رادار واحدة."
+                    f"لديك **{HUNT_ATTEMPTS} محاولتين** للتفتيش، "
+                    "وقدرة رادار واحدة."
                 ),
                 color=discord.Color.red(),
             ),
@@ -1069,7 +1093,7 @@ async def game_help(ctx: commands.Context[commands.Bot]) -> None:
             f"1. افتح التسجيل بالأمر `!صائد` ({JOIN_SECONDS} ثانية).\n"
             "2. يضغط كل لاعب زر إظهار دوره، وتبقى الأدوار مخفية.\n"
             f"3. يختار المختبئون مكاناً خلال {HIDE_SECONDS} ثانية.\n"
-            "4. يحصل كل صياد على تلميح، محاولة تفتيش واحدة، ورادار واحد.\n"
+            f"4. يحصل كل صياد على تلميح، {HUNT_ATTEMPTS} محاولتين، ورادار واحد.\n"
             f"5. عند التفتيش، يحتاج الصائد {TRAVEL_SECONDS} ثوانٍ للوصول.\n"
             "6. أثناء الطريق يستطيع المختبئون في الموقع تغيير أماكنهم مرة واحدة."
         ),
@@ -1147,7 +1171,8 @@ async def abilities_help(ctx: commands.Context[commands.Bot]) -> None:
         name="🛟 هروب أثناء المطاردة",
         value=(
             f"عندما يتجه الصائد إلى مكانك، يصلك تحذير مخفي لمدة {TRAVEL_SECONDS} "
-            "ثوانٍ. تستطيع تغيير مكانك مرة واحدة قبل وصوله."
+            f"ثوانٍ. تستطيع محاولة تغيير مكانك مرة واحدة، ونسبة نجاحها "
+            f"**{ESCAPE_SUCCESS_CHANCE:.0%}** قبل وصوله."
         ),
         inline=False,
     )

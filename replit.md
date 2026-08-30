@@ -37,7 +37,7 @@
 
 ## Product
 
-Players join with a button, then play two rounds on the palace and farm maps in random order. Hiders choose hidden Arabic map locations, while a randomly selected hunter receives a clue, one search attempt, and one radar use per round.
+Players join with a button, then play two rounds on the palace and farm maps in random order. Hiders choose hidden Arabic map locations, while randomly selected hunters receive a clue, two search attempts, and one radar use per round.
 
 ## User preferences
 
