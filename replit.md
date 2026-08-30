@@ -33,6 +33,7 @@
 - Round state is intentionally in memory for a lightweight first version; restarting the process clears active rounds.
 - `DISCORD_BOT_TOKEN` is read at startup from Replit Secrets; `DISCORD_TOKEN` remains a legacy fallback for compatibility.
 - Role instructions use Discord ephemeral responses in the same channel; the bot does not send game instructions by DM.
+- Server settings are held in memory per guild. Managers can assign a start role, change the player cap, and configure 1–5 hunters with `!إعدادات`.
 
 ## Product
 

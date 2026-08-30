@@ -11,6 +11,7 @@ import logging
 import os
 import random
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Final
 
 import discord
@@ -26,6 +27,8 @@ logger = logging.getLogger("shadow-hunter")
 
 MAX_PLAYERS: Final = 10
 MIN_PLAYERS: Final = 2
+MAX_CONFIGURED_PLAYERS: Final = 25
+MAX_CONFIGURED_HUNTERS: Final = 5
 JOIN_SECONDS: Final = 15
 HIDE_SECONDS: Final = 20
 HUNT_SECONDS: Final = 45
@@ -53,10 +56,31 @@ MAPS: Final[dict[str, dict[str, str]]] = {
     },
 }
 
+
+@dataclass
+class GuildSettings:
+    max_players: int = MAX_PLAYERS
+    hunter_count: int = 1
+    start_role_id: int | None = None
+
+
 intents = discord.Intents.default()
 intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 active_guilds: set[int] = set()
+guild_settings: dict[int, GuildSettings] = {}
+
+
+def get_guild_settings(guild_id: int) -> GuildSettings:
+    return guild_settings.setdefault(guild_id, GuildSettings())
+
+
+def can_start_game(member: discord.Member, settings: GuildSettings) -> bool:
+    if member.guild_permissions.manage_guild:
+        return True
+    return settings.start_role_id is None or any(
+        role.id == settings.start_role_id for role in member.roles
+    )
 
 
 async def disable_view(view: View, message: discord.Message | None) -> None:
@@ -376,6 +400,8 @@ class HuntView(View):
         locations: dict[str, str],
         on_hunter_event: Callable[[str], Awaitable[None]],
         on_hunter_departure: Callable[[str], Awaitable[None]],
+        caught_players: set[discord.Member],
+        on_all_hiders_found: Callable[[], Awaitable[None]],
     ) -> None:
         super().__init__(timeout=HUNT_SECONDS)
         self.hunter = hunter
@@ -384,7 +410,8 @@ class HuntView(View):
         self.on_hunter_event = on_hunter_event
         self.on_hunter_departure = on_hunter_departure
         self.attempts_left = HUNT_ATTEMPTS
-        self.caught_players: set[discord.Member] = set()
+        self.caught_players = caught_players
+        self.on_all_hiders_found = on_all_hiders_found
         self.radar_used = False
         self.radar_buttons: list[Button[View]] = []
         self.search_buttons: list[Button[View]] = []
@@ -516,6 +543,8 @@ class HuntView(View):
                 if isinstance(item, Button):
                     item.disabled = True
             self.stop()
+            if not remaining:
+                await self.on_all_hiders_found()
             await self._edit_private_panel(content)
 
         return callback
@@ -607,12 +636,14 @@ class JoinView(View):
         self,
         ctx: commands.Context[commands.Bot],
         on_round_finished: Callable[[], Awaitable[None]],
+        settings: GuildSettings,
     ) -> None:
         super().__init__(timeout=JOIN_SECONDS)
         self.ctx = ctx
         self.players: list[discord.Member] = []
         self.message: discord.Message | None = None
         self.on_round_finished = on_round_finished
+        self.settings = settings
         self.round_started = False
 
     def build_embed(self) -> discord.Embed:
@@ -632,7 +663,7 @@ class JoinView(View):
             color=discord.Color.dark_purple(),
         )
         embed.add_field(
-            name=f"المشاركون ({len(self.players)}/{MAX_PLAYERS})",
+            name=f"المشاركون ({len(self.players)}/{self.settings.max_players})",
             value=participants,
             inline=False,
         )
@@ -667,7 +698,7 @@ class JoinView(View):
             )
             return
 
-        if len(self.players) >= MAX_PLAYERS:
+        if len(self.players) >= self.settings.max_players:
             await interaction.response.send_message(
                 "اكتمل عدد اللاعبين المسموح به!",
                 ephemeral=True,
@@ -683,7 +714,8 @@ class JoinView(View):
 
         self.players.append(interaction.user)
         await interaction.response.send_message(
-            f"تم انضمامك بنجاح! ({len(self.players)}/{MAX_PLAYERS})",
+            f"تم انضمامك بنجاح! "
+            f"({len(self.players)}/{self.settings.max_players})",
             ephemeral=True,
         )
         if self.message is not None:
@@ -704,20 +736,27 @@ class JoinView(View):
             await self.on_round_finished()
             return
 
-        await run_game(self.ctx, self.players, self.on_round_finished)
+        await run_game(
+            self.ctx,
+            self.players,
+            self.settings.hunter_count,
+            self.on_round_finished,
+        )
 
 
 async def run_round(
     ctx: commands.Context[commands.Bot],
     players: list[discord.Member],
+    hunter_count: int,
     round_number: int,
     map_name: str,
     locations: dict[str, str],
 ) -> None:
     """Run one hide, clue, and hunt phase on a selected map."""
 
-    hunter = random.choice(players)
-    hiders = [player for player in players if player != hunter]
+    actual_hunter_count = min(hunter_count, len(players) - 1)
+    hunters = random.sample(players, k=actual_hunter_count)
+    hiders = [player for player in players if player not in hunters]
     hide_views: dict[discord.Member, HideView] = {}
     hiding_spots: dict[discord.Member, str] = {}
     player_interactions: dict[int, discord.Interaction] = {}
@@ -748,13 +787,13 @@ async def run_round(
             discord.Embed(
                 title=(
                     "👹 دورك: الصائد"
-                    if player == hunter
+                    if player in hunters
                     else "🤫 دورك: مختبئ"
                 ),
                 description=(
                     "انتظر حتى تنتهي مرحلة الاختباء، ثم ستظهر لك لوحة "
                     "الصيد."
-                    if player == hunter
+                    if player in hunters
                     else (
                         f"لديك **{HIDE_SECONDS} ثانية**. اختر مكاناً واحداً "
                         "فقط.\nهذه اللوحة مخفية داخل الروم ولا يراها إلا أنت."
@@ -762,13 +801,13 @@ async def run_round(
                 ),
                 color=(
                     discord.Color.red()
-                    if player == hunter
+                    if player in hunters
                     else discord.Color.green()
                 ),
             ),
             (
                 View(timeout=HIDE_SECONDS)
-                if player == hunter
+                if player in hunters
                 else HideView(
                     player,
                     record_hiding_spot,
@@ -827,6 +866,13 @@ async def run_round(
     clue = locations[clue_location]
     hunt_views: list[HuntView] = []
     hunt_opened = asyncio.Event()
+    caught_players: set[discord.Member] = set()
+
+    async def stop_hunt_views() -> None:
+        for view in hunt_views:
+            if not view.finished:
+                view.finished = True
+                view.stop()
 
     def move_hider(player: discord.Member, location: str) -> bool:
         if player.id in escape_used:
@@ -885,14 +931,16 @@ async def run_round(
     ) -> None:
         if isinstance(view, HuntView):
             hunt_views.append(view)
-            hunt_opened.set()
-            await ctx.send(
-                "🔎 دخل الصائد مرحلة الصيد. لوحة الصيد ظاهرة له وحده الآن."
-            )
+            if len(hunt_views) == len(hunters):
+                hunt_opened.set()
+                await ctx.send(
+                    "🔎 دخل الصيادون مرحلة الصيد. "
+                    "لوحات الصيد ظاهرة لهم وحدهم الآن."
+                )
 
     hunt_access = PrivateAccessView(
-        allowed_players=[hunter],
-        build_private_view=lambda _player: (
+        allowed_players=hunters,
+        build_private_view=lambda player: (
             discord.Embed(
                 title=f"👹 أنت الصائد | {map_name}",
                 description=(
@@ -902,11 +950,13 @@ async def run_round(
                 color=discord.Color.red(),
             ),
             HuntView(
-                hunter,
+                player,
                 hiding_spots,
                 locations,
                 publish_hunter_event,
                 notify_hiders_of_departure,
+                caught_players,
+                stop_hunt_views,
             ),
         ),
         on_revealed=store_hunt_view,
@@ -927,6 +977,8 @@ async def run_round(
     try:
         await asyncio.wait_for(hunt_opened.wait(), timeout=HUNT_SECONDS)
     except asyncio.TimeoutError:
+        pass
+    finally:
         hunt_access.stop()
         await disable_view(hunt_access, hunt_access.message)
 
@@ -934,10 +986,9 @@ async def run_round(
         await ctx.send("⏰ انتهى وقت الصائد قبل إظهار لوحة الصيد.")
         return
 
-    hunt_view = hunt_views[0]
-    await hunt_view.wait()
+    await asyncio.gather(*(view.wait() for view in hunt_views))
 
-    remaining = set(hiding_spots) - hunt_view.caught_players
+    remaining = set(hiding_spots) - caught_players
     result_embed = discord.Embed(
         title=f"🏁 انتهت الجولة {round_number} | {map_name}",
         color=discord.Color.gold() if remaining else discord.Color.red(),
@@ -952,6 +1003,7 @@ async def run_round(
 async def run_game(
     ctx: commands.Context[commands.Bot],
     players: list[discord.Member],
+    hunter_count: int,
     on_game_finished: Callable[[], Awaitable[None]],
 ) -> None:
     """Run two rounds using the two maps in a random order."""
@@ -962,6 +1014,7 @@ async def run_game(
             await run_round(
                 ctx,
                 players,
+                hunter_count,
                 round_number,
                 map_name,
                 locations,
@@ -987,12 +1040,287 @@ async def on_ready() -> None:
         logger.info("Logged in as %s (%s)", bot.user, bot.user.id)
 
 
+def settings_text(guild: discord.Guild, settings: GuildSettings) -> str:
+    role = guild.get_role(settings.start_role_id) if settings.start_role_id else None
+    role_text = role.mention if role else "أي عضو"
+    return (
+        f"• الحد الأقصى للاعبين: **{settings.max_players}**\n"
+        f"• عدد الصيادين في كل جولة: **{settings.hunter_count}**\n"
+        f"• المسموح له ببدء اللعبة: **{role_text}**"
+    )
+
+
+@bot.command(name="شرح", aliases=["مساعدة", "طريقة_اللعب"])
+@commands.guild_only()
+async def game_help(ctx: commands.Context[commands.Bot]) -> None:
+    """Show the full game guide."""
+
+    embed = discord.Embed(
+        title="📖 شرح لعبة صائد الظلال",
+        description=(
+            "لعبة اختباء ومطاردة سرية داخل نفس الروم. تتكون اللعبة من جولتين، "
+            "ويتم لعب خريطة القصر والمزرعة بترتيب عشوائي."
+        ),
+        color=discord.Color.dark_purple(),
+    )
+    embed.add_field(
+        name="🎮 طريقة اللعب",
+        value=(
+            f"1. افتح التسجيل بالأمر `!صائد` ({JOIN_SECONDS} ثانية).\n"
+            "2. يضغط كل لاعب زر إظهار دوره، وتبقى الأدوار مخفية.\n"
+            f"3. يختار المختبئون مكاناً خلال {HIDE_SECONDS} ثانية.\n"
+            "4. يحصل كل صياد على تلميح، محاولة تفتيش واحدة، ورادار واحد.\n"
+            f"5. عند التفتيش، يحتاج الصائد {TRAVEL_SECONDS} ثوانٍ للوصول.\n"
+            "6. أثناء الطريق يستطيع المختبئون في الموقع تغيير أماكنهم مرة واحدة."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="🏆 الفوز",
+        value=(
+            "يفوز الصيادون إذا أمسكوا بكل المختبئين. ويفوز المختبئون إذا "
+            "بقي واحد منهم على الأقل دون العثور عليه."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="📚 أوامر المعلومات",
+        value=(
+            "`!خرائط` — عرض كل الخرائط والأماكن والتلميحات.\n"
+            "`!قدرات` — شرح الرادار والنقل والهروب وتعطل الطريق.\n"
+            "`!حالة` — عرض إعدادات السيرفر وحالة اللعبة."
+        ),
+        inline=False,
+    )
+    embed.set_footer(text="استخدم !إعدادات لمعرفة أوامر الإدارة.")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="خرائط", aliases=["خريطة", "أماكن"])
+@commands.guild_only()
+async def maps_help(ctx: commands.Context[commands.Bot]) -> None:
+    """Show all maps, locations, and clues."""
+
+    embed = discord.Embed(
+        title="🗺️ خرائط صائد الظلال",
+        description="يتم لعب الخريطتين في جولتين بترتيب عشوائي.",
+        color=discord.Color.blurple(),
+    )
+    for map_name, locations in MAPS.items():
+        location_text = "\n".join(
+            f"**{location}** — {clue}" for location, clue in locations.items()
+        )
+        embed.add_field(
+            name=f"{map_name} ({len(locations)} أماكن)",
+            value=location_text,
+            inline=False,
+        )
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="قدرات", aliases=["القدرات", "مهارات"])
+@commands.guild_only()
+async def abilities_help(ctx: commands.Context[commands.Bot]) -> None:
+    """Show the abilities and special rules."""
+
+    embed = discord.Embed(
+        title="✨ قدرات وقواعد خاصة",
+        color=discord.Color.gold(),
+    )
+    embed.add_field(
+        name="📡 رادار الصائد",
+        value=(
+            "يستخدمه الصائد مرة واحدة في الجولة على مكان يختاره. يخبره "
+            "إذا كانت توجد حركة في المكان، وتظهر عملية استخدامه للجميع."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="🌀 نقل المختبئ",
+        value=(
+            "يستخدمه المختبئ مرة واحدة أثناء مرحلة الاختباء لتغيير مكانه. "
+            "لا يستهلك محاولة الصائد."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="🛟 هروب أثناء المطاردة",
+        value=(
+            f"عندما يتجه الصائد إلى مكانك، يصلك تحذير مخفي لمدة {TRAVEL_SECONDS} "
+            "ثوانٍ. تستطيع تغيير مكانك مرة واحدة قبل وصوله."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="🚧 تعطل الطريق",
+        value=(
+            f"هناك احتمال **{BLOCKED_PATH_CHANCE:.0%}** لتعطل الطريق. إذا حدث "
+            "ذلك فلن يصل الصائد إلى المكان ولن تُستهلك محاولته."
+        ),
+        inline=False,
+    )
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="حالة", aliases=["وضع", "إعدادات_الحالة"])
+@commands.guild_only()
+async def game_status(ctx: commands.Context[commands.Bot]) -> None:
+    """Show the current server settings and activity."""
+
+    if ctx.guild is None:
+        return
+    settings = get_guild_settings(ctx.guild.id)
+    active_text = "🟢 توجد لعبة جارية" if ctx.guild.id in active_guilds else "⚪ لا توجد لعبة"
+    embed = discord.Embed(
+        title="⚙️ حالة صائد الظلال",
+        description=f"{active_text}\n\n{settings_text(ctx.guild, settings)}",
+        color=discord.Color.green() if ctx.guild.id in active_guilds else discord.Color.greyple(),
+    )
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="إعدادات", aliases=["إعداد"])
+@commands.guild_only()
+@commands.has_guild_permissions(manage_guild=True)
+async def configure_game(
+    ctx: commands.Context[commands.Bot],
+    action: str | None = None,
+    value: str | None = None,
+) -> None:
+    """Configure the game for this server while no game is active."""
+
+    if ctx.guild is None:
+        return
+
+    if action is None:
+        await ctx.send(
+            embed=discord.Embed(
+                title="⚙️ أوامر إعدادات صائد الظلال",
+                description=(
+                    "`!إعدادات عرض` — عرض الإعدادات الحالية.\n"
+                    "`!إعدادات رتبة @الرتبة` — تحديد رتبة بدء اللعبة.\n"
+                    "`!إعدادات رتبة إزالة` — السماح لأي عضو ببدء اللعبة.\n"
+                    "`!إعدادات لاعبين 15` — تغيير الحد الأقصى من 2 إلى 25.\n"
+                    "`!إعدادات صيادين 2` — تحديد عدد الصيادين من 1 إلى 5.\n"
+                    "`!إعدادات إعادة` — إعادة إعدادات السيرفر للوضع الافتراضي."
+                ),
+                color=discord.Color.orange(),
+            )
+        )
+        return
+
+    settings = get_guild_settings(ctx.guild.id)
+    normalized_action = action.casefold()
+
+    if normalized_action in {"عرض", "show"}:
+        await ctx.send(
+            embed=discord.Embed(
+                title="⚙️ إعدادات السيرفر الحالية",
+                description=settings_text(ctx.guild, settings),
+                color=discord.Color.blurple(),
+            )
+        )
+        return
+
+    if ctx.guild.id in active_guilds:
+        await ctx.send("⚠️ لا يمكن تغيير الإعدادات أثناء وجود لعبة جارية.")
+        return
+
+    if normalized_action in {"رتبة", "role"}:
+        if value and value.casefold() in {"إزالة", "ازالة", "remove", "off"}:
+            settings.start_role_id = None
+            await ctx.send("✅ تم إلغاء شرط الرتبة، ويمكن لأي عضو بدء اللعبة.")
+            return
+        if not ctx.message.role_mentions:
+            await ctx.send(
+                "❌ استخدم الأمر هكذا: `!إعدادات رتبة @اسم_الرتبة` "
+                "أو `!إعدادات رتبة إزالة`."
+            )
+            return
+        role = ctx.message.role_mentions[0]
+        settings.start_role_id = role.id
+        await ctx.send(
+            f"✅ تم تحديد {role.mention} كرتبة مسموح لها ببدء اللعبة."
+        )
+        return
+
+    if normalized_action in {"لاعبين", "اللاعبين", "players"}:
+        try:
+            max_players = int(value or "")
+        except ValueError:
+            max_players = 0
+        if not MIN_PLAYERS <= max_players <= MAX_CONFIGURED_PLAYERS:
+            await ctx.send(
+                f"❌ عدد اللاعبين يجب أن يكون بين {MIN_PLAYERS} و"
+                f"{MAX_CONFIGURED_PLAYERS}."
+            )
+            return
+        settings.max_players = max_players
+        if settings.hunter_count >= max_players:
+            settings.hunter_count = max(1, max_players - 1)
+        await ctx.send(
+            f"✅ الحد الأقصى للاعبين أصبح **{max_players}**."
+        )
+        return
+
+    if normalized_action in {"صياد", "صيادين", "الصيادين", "hunters"}:
+        try:
+            hunter_count = int(value or "")
+        except ValueError:
+            hunter_count = 0
+        maximum = min(MAX_CONFIGURED_HUNTERS, settings.max_players - 1)
+        if not 1 <= hunter_count <= maximum:
+            await ctx.send(
+                f"❌ عدد الصيادين يجب أن يكون بين 1 و{maximum} "
+                "حسب إعداد اللاعبين."
+            )
+            return
+        settings.hunter_count = hunter_count
+        await ctx.send(
+            f"✅ سيشارك **{hunter_count}** صيادين في كل جولة."
+        )
+        return
+
+    if normalized_action in {"إعادة", "اعادة", "reset"}:
+        guild_settings.pop(ctx.guild.id, None)
+        await ctx.send("✅ تمت إعادة إعدادات السيرفر للوضع الافتراضي.")
+        return
+
+    await ctx.send(
+        "❌ أمر غير معروف. استخدم `!إعدادات` لعرض قائمة أوامر الإعداد."
+    )
+
+
+@configure_game.error
+async def configure_game_error(
+    ctx: commands.Context[commands.Bot],
+    error: commands.CommandError,
+) -> None:
+    if isinstance(error, commands.NoPrivateMessage):
+        await ctx.send("❌ هذا الأمر متاح داخل السيرفر فقط.")
+    elif isinstance(error, commands.MissingPermissions):
+        await ctx.send("❌ تحتاج إلى صلاحية **إدارة السيرفر** لتعديل الإعدادات.")
+    else:
+        logger.error("Settings command error", exc_info=error)
+
+
 @bot.command(name="صائد")
 @commands.guild_only()
 async def start_game(ctx: commands.Context[commands.Bot]) -> None:
-    """Start one Shadow Hunter round in the current server."""
+    """Start a two-round Shadow Hunter game in the current server."""
 
     if ctx.guild is None:
+        return
+
+    settings = get_guild_settings(ctx.guild.id)
+    if not isinstance(ctx.author, discord.Member):
+        return
+    if not can_start_game(ctx.author, settings):
+        role = ctx.guild.get_role(settings.start_role_id) if settings.start_role_id else None
+        required_role = role.mention if role else "الرتبة المحددة"
+        await ctx.send(
+            f"❌ لا تملك صلاحية بدء اللعبة. تحتاج إلى رتبة {required_role}."
+        )
         return
 
     if ctx.guild.id in active_guilds:
@@ -1004,7 +1332,7 @@ async def start_game(ctx: commands.Context[commands.Bot]) -> None:
     async def release_guild() -> None:
         active_guilds.discard(ctx.guild.id)
 
-    join_view = JoinView(ctx, release_guild)
+    join_view = JoinView(ctx, release_guild, settings)
     try:
         join_view.message = await ctx.send(
             embed=join_view.build_embed(),
