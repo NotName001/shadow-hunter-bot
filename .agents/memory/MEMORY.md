@@ -1,0 +1,1 @@
+- [Bot health monitoring](bot-health-monitoring.md) — keep a lightweight HTTP health endpoint for external uptime monitors; local shared ports may require a fallback.

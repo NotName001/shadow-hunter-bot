@@ -7,12 +7,15 @@ Discord server and is discarded when it ends or the process restarts.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import random
+import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Final
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import discord
 from discord.ext import commands
@@ -70,6 +73,63 @@ intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 active_guilds: set[int] = set()
 guild_settings: dict[int, GuildSettings] = {}
+
+
+class HealthHandler(BaseHTTPRequestHandler):
+    """Tiny public health endpoint for Replit and uptime monitors."""
+
+    def do_GET(self) -> None:
+        if self.path.rstrip("/") not in {"", "/health"}:
+            self.send_error(404)
+            return
+
+        payload = json.dumps(
+            {"status": "ok", "service": "shadow-hunter-bot"}
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, format: str, *args: object) -> None:
+        logger.info("Health check: %s", format % args)
+
+
+def start_health_server() -> ThreadingHTTPServer:
+    """Start the HTTP health server on Replit's assigned port."""
+
+    requested_port = int(os.environ.get("PORT", "8080"))
+    ports_to_try = [requested_port]
+    if requested_port != 8099:
+        ports_to_try.append(8099)
+
+    server: ThreadingHTTPServer | None = None
+    for port in ports_to_try:
+        try:
+            server = ThreadingHTTPServer(("0.0.0.0", port), HealthHandler)
+            break
+        except OSError as error:
+            if port == ports_to_try[-1]:
+                raise
+            logger.warning(
+                "Port %s is busy; trying fallback health port %s: %s",
+                port,
+                ports_to_try[-1],
+                error,
+            )
+
+    if server is None:
+        raise RuntimeError("Could not start the health server")
+
+    thread = threading.Thread(
+        target=server.serve_forever,
+        name="health-server",
+        daemon=True,
+    )
+    thread.start()
+    logger.info("Health endpoint listening on port %s", port)
+    return server
 
 
 def get_guild_settings(guild_id: int) -> GuildSettings:
@@ -1398,4 +1458,5 @@ def get_token() -> str:
 
 
 if __name__ == "__main__":
+    start_health_server()
     bot.run(get_token())
