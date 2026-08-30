@@ -13,13 +13,14 @@ import os
 import random
 import threading
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Final
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import discord
 from discord.ext import commands
-from discord.ui import Button, View
+from discord.ui import Button, Select, View
 
 
 logging.basicConfig(
@@ -39,6 +40,51 @@ HUNT_ATTEMPTS: Final = 2
 TRAVEL_SECONDS: Final = 5
 BLOCKED_PATH_CHANCE: Final = 0.10
 ESCAPE_SUCCESS_CHANCE: Final = 0.40
+HUNTER_CATCH_POINTS: Final = 20
+HIDER_SURVIVAL_POINTS: Final = 50
+PLAYER_DATA_PATH: Final = Path(__file__).with_name("player_data.json")
+
+
+@dataclass(frozen=True)
+class ShopItem:
+    name: str
+    cost: int
+    role: str
+    description: str
+
+
+SHOP_ITEMS: Final[dict[str, ShopItem]] = {
+    "decoy": ShopItem(
+        name="مجسم تمويه",
+        cost=250,
+        role="hider",
+        description="ينقذك من أول تفتيش مباشر ناجح لمكانك في الجولة.",
+    ),
+    "cloak": ShopItem(
+        name="عباءة الإخفاء",
+        cost=400,
+        role="hider",
+        description="تخفيك من أول استخدام للرادار في موقعك خلال الجولة.",
+    ),
+    "reinforced_radar": ShopItem(
+        name="رادار معزز",
+        cost=300,
+        role="hunter",
+        description="يمنح الصائد استخداماً إضافياً للرادار في الجولة.",
+    ),
+    "path_shield": ShopItem(
+        name="درع الطريق",
+        cost=350,
+        role="hunter",
+        description="يلغي أول تعطل طريق يتعرض له الصائد في الجولة.",
+    ),
+}
+
+
+@dataclass
+class PlayerStats:
+    points: int = 0
+    inventory: dict[str, int] = field(default_factory=dict)
 
 MAPS: Final[dict[str, dict[str, str]]] = {
     "القصر 🏰": {
@@ -73,6 +119,118 @@ intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 active_guilds: set[int] = set()
 guild_settings: dict[int, GuildSettings] = {}
+player_stats: dict[int, PlayerStats] = {}
+armed_abilities: dict[int, str] = {}
+
+
+def load_player_stats() -> None:
+    """Load the points wallet and purchased items from local persistent data."""
+
+    if not PLAYER_DATA_PATH.exists():
+        return
+
+    try:
+        raw_data = json.loads(PLAYER_DATA_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logger.exception("Could not load player stats")
+        return
+
+    if not isinstance(raw_data, dict):
+        logger.error("Player stats file has an invalid format")
+        return
+
+    for user_id_text, raw_stats in raw_data.items():
+        if not isinstance(raw_stats, dict):
+            continue
+        try:
+            user_id = int(user_id_text)
+            points = max(0, int(raw_stats.get("points", 0)))
+        except (TypeError, ValueError):
+            continue
+
+        raw_inventory = raw_stats.get("inventory", {})
+        inventory = (
+            {
+                item_id: max(0, int(quantity))
+                for item_id, quantity in raw_inventory.items()
+                if item_id in SHOP_ITEMS and int(quantity) > 0
+            }
+            if isinstance(raw_inventory, dict)
+            else {}
+        )
+        player_stats[user_id] = PlayerStats(points=points, inventory=inventory)
+
+
+def save_player_stats() -> None:
+    """Persist player stats atomically so a partial write cannot corrupt data."""
+
+    payload = {
+        str(user_id): {
+            "points": stats.points,
+            "inventory": stats.inventory,
+        }
+        for user_id, stats in player_stats.items()
+    }
+    temporary_path = PLAYER_DATA_PATH.with_suffix(".json.tmp")
+    try:
+        temporary_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary_path.replace(PLAYER_DATA_PATH)
+    except OSError:
+        logger.exception("Could not save player stats")
+        raise
+
+
+def get_player_stats(user_id: int) -> PlayerStats:
+    return player_stats.setdefault(user_id, PlayerStats())
+
+
+def award_points(user_id: int, amount: int) -> None:
+    if amount <= 0:
+        return
+    get_player_stats(user_id).points += amount
+    save_player_stats()
+
+
+def inventory_count(user_id: int, item_id: str) -> int:
+    return get_player_stats(user_id).inventory.get(item_id, 0)
+
+
+def add_inventory_item(user_id: int, item_id: str, quantity: int = 1) -> None:
+    stats = get_player_stats(user_id)
+    stats.inventory[item_id] = stats.inventory.get(item_id, 0) + quantity
+    save_player_stats()
+
+
+def consume_inventory_item(user_id: int, item_id: str) -> None:
+    stats = get_player_stats(user_id)
+    quantity = stats.inventory.get(item_id, 0)
+    if quantity <= 0:
+        raise ValueError(f"Player {user_id} does not own {item_id}")
+    if quantity == 1:
+        stats.inventory.pop(item_id)
+    else:
+        stats.inventory[item_id] = quantity - 1
+    save_player_stats()
+
+
+def role_label(role: str) -> str:
+    return "للمختبئ" if role == "hider" else "للصائد"
+
+
+def inventory_text(user_id: int) -> str:
+    stats = get_player_stats(user_id)
+    owned = [
+        f"• **{SHOP_ITEMS[item_id].name}** ×{quantity}"
+        for item_id, quantity in stats.inventory.items()
+        if quantity > 0 and item_id in SHOP_ITEMS
+    ]
+    return "\n".join(owned) or "لا تملك أدوات حتى الآن."
+
+
+load_player_stats()
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -173,6 +331,150 @@ async def disable_view_buttons_only(
             await message.edit(view=view)
         except (discord.NotFound, discord.HTTPException):
             logger.debug("Could not update the private game panel", exc_info=True)
+
+
+class ShopView(View):
+    """One-purchase selector for the points shop."""
+
+    def __init__(self, player: discord.Member) -> None:
+        super().__init__(timeout=180)
+        self.player = player
+        self.message: discord.Message | None = None
+        options = [
+            discord.SelectOption(
+                label=item.name,
+                value=item_id,
+                description=f"{item.cost} نقطة | {role_label(item.role)}",
+            )
+            for item_id, item in SHOP_ITEMS.items()
+        ]
+        select = Select(
+            placeholder="اختر أداة واحدة للشراء",
+            options=options,
+            custom_id="shop:purchase",
+        )
+        select.callback = self._purchase
+        self.add_item(select)
+
+    async def _purchase(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.player.id:
+            await interaction.response.send_message(
+                "هذه قائمة المتجر ليست مخصصة لك.",
+                ephemeral=True,
+            )
+            return
+
+        select = self.children[0]
+        if not isinstance(select, Select) or not select.values:
+            await interaction.response.send_message(
+                "اختر أداة من القائمة أولاً.",
+                ephemeral=True,
+            )
+            return
+
+        item_id = select.values[0]
+        item = SHOP_ITEMS[item_id]
+        stats = get_player_stats(self.player.id)
+        if stats.points < item.cost:
+            await interaction.response.send_message(
+                f"لا تملك نقاطاً كافية. تحتاج **{item.cost - stats.points}** "
+                "نقطة إضافية.",
+                ephemeral=True,
+            )
+            return
+
+        stats.points -= item.cost
+        stats.inventory[item_id] = stats.inventory.get(item_id, 0) + 1
+        save_player_stats()
+        await interaction.response.send_message(
+            f"تم شراء **{item.name}** بنجاح.\n"
+            f"رصيدك الآن: **{stats.points}** نقطة.\n"
+            f"طريقة العمل: {item.description}",
+            ephemeral=True,
+        )
+
+    async def on_timeout(self) -> None:
+        await disable_view(self, self.message)
+
+
+class AbilityView(View):
+    """Private activation response delivered through a public menu message."""
+
+    def __init__(self, player: discord.Member) -> None:
+        super().__init__(timeout=180)
+        self.player = player
+        self.message: discord.Message | None = None
+        owned_items = [
+            (item_id, item)
+            for item_id, item in SHOP_ITEMS.items()
+            if inventory_count(player.id, item_id) > 0
+        ]
+        options = [
+            discord.SelectOption(
+                label=item.name,
+                value=item_id,
+                description=(
+                    f"{role_label(item.role)} | تملك "
+                    f"{inventory_count(player.id, item_id)}"
+                ),
+            )
+            for item_id, item in owned_items
+        ]
+        select = Select(
+            placeholder="اختر قدرة واحدة لتفعيلها",
+            options=options,
+            max_values=1,
+            custom_id="abilities:activate",
+        )
+        select.callback = self._activate
+        self.add_item(select)
+
+    async def _activate(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.player.id:
+            await interaction.response.send_message(
+                "هذه قائمة قدرات ليست مخصصة لك.",
+                ephemeral=True,
+            )
+            return
+
+        select = self.children[0]
+        if not isinstance(select, Select) or not select.values:
+            await interaction.response.send_message(
+                "اختر قدرة من القائمة أولاً.",
+                ephemeral=True,
+            )
+            return
+
+        item_id = select.values[0]
+        item = SHOP_ITEMS[item_id]
+        if inventory_count(self.player.id, item_id) <= 0:
+            await interaction.response.send_message(
+                "لم تعد هذه الأداة موجودة في مخزونك.",
+                ephemeral=True,
+            )
+            return
+        if self.player.id in armed_abilities:
+            armed_item = SHOP_ITEMS[armed_abilities[self.player.id]]
+            await interaction.response.send_message(
+                f"لديك قدرة مفعلة بالفعل: **{armed_item.name}**. "
+                "استخدمها في الجولة القادمة أو انتظر استخدامها.",
+                ephemeral=True,
+            )
+            return
+
+        consume_inventory_item(self.player.id, item_id)
+        armed_abilities[self.player.id] = item_id
+        await interaction.response.send_message(
+            f"تم تفعيل **{item.name}**.\n"
+            "ستُستخدم تلقائياً في أول جولة مناسبة لدورك. "
+            "يمكنك تفعيل قدرة واحدة فقط في كل مرة.",
+            ephemeral=True,
+        )
+        await disable_view(self, self.message)
+        self.stop()
+
+    async def on_timeout(self) -> None:
+        await disable_view(self, self.message)
 
 
 class HideView(View):
