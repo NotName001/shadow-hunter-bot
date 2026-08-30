@@ -488,7 +488,7 @@ class HuntView(View):
                 view=self,
             )
             await self.on_hunter_event(
-                f"🧭 الصائد ضغط زر **{location}**. "
+                f"🧭 الصائد {self.hunter.mention} ضغط زر **{location}**. "
                 f"يتجه إلى هناك وسيصل بعد {TRAVEL_SECONDS} ثوانٍ."
             )
             await self.on_hunter_departure(location)
@@ -501,7 +501,8 @@ class HuntView(View):
                 self.is_traveling = False
                 self._restore_controls()
                 await self.on_hunter_event(
-                    f"🚧 حدث شيء في الطريق! لن يقدر الصائد الذهاب إلى **{location}**."
+                    f"🚧 حدث شيء في طريق الصائد {self.hunter.mention}! "
+                    f"لن يقدر الذهاب إلى **{location}**."
                 )
                 await self._edit_private_panel(
                     f"🚧 تعطل الطريق إلى **{location}**.\n"
@@ -544,14 +545,16 @@ class HuntView(View):
                 )
 
             if found:
+                caught_mentions = ", ".join(player.mention for player in found)
                 await self.on_hunter_event(
-                    f"💥 وصل الصائد إلى **{location}** وتم العثور على "
-                    f"**{len(found)}** مختبئ. "
+                    f"💥 وصل الصائد {self.hunter.mention} إلى **{location}** "
+                    f"وتم الإمساك بـ {caught_mentions}! "
                     f"المتبقي له: **{self.attempts_left}** محاولات."
                 )
             else:
                 await self.on_hunter_event(
-                    f"🌫️ وصل الصائد إلى **{location}**، لكن المكان كان فارغاً. "
+                    f"🌫️ وصل الصائد {self.hunter.mention} إلى **{location}**، "
+                    "لكن المكان كان فارغاً. "
                     f"المتبقي له: **{self.attempts_left}** محاولات."
                 )
 
@@ -630,7 +633,8 @@ class HuntView(View):
             await interaction.response.send_message(result, ephemeral=True)
             await disable_view_buttons_only(self, self.radar_buttons, self.message)
             await self.on_hunter_event(
-                f"📡 استخدم الصائد الرادار على **{location}**. {result}"
+                f"📡 استخدم الصائد {self.hunter.mention} الرادار على "
+                f"**{location}**. {result}"
             )
 
         return callback
@@ -852,6 +856,10 @@ async def run_round(
         ).add_field(
             name="المشاركون",
             value="\n".join(player.mention for player in players),
+            inline=False,
+        ).add_field(
+            name="👹 الصائدون في هذه الجولة",
+            value=", ".join(player.mention for player in hunters),
             inline=False,
         ),
         view=hide_access,
