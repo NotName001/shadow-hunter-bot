@@ -608,6 +608,12 @@ class SettingsView(View):
                 emoji="🛍️",
             ),
             discord.SelectOption(
+                label="تفعيل/تعطيل المكان العشوائي",
+                value="random_assignment",
+                description="تبديل تعيين مكان لمن لم يختر مكاناً",
+                emoji="🎲",
+            ),
+            discord.SelectOption(
                 label="إعادة الإعدادات الافتراضية",
                 value="reset",
                 description="إرجاع إعدادات هذا السيرفر للوضع الافتراضي",
@@ -626,6 +632,7 @@ class SettingsView(View):
             style=self.random_assignment_button_style(),
             emoji="🎲",
             custom_id="settings:random-assignment",
+            row=1,
         )
         self.random_assignment_button.callback = self._toggle_random_assignment
         self.add_item(self.random_assignment_button)
@@ -634,6 +641,7 @@ class SettingsView(View):
             style=self.store_points_button_style(),
             emoji="🛍️",
             custom_id="settings:store-points",
+            row=1,
         )
         self.store_points_button.callback = self._toggle_store_points
         self.add_item(self.store_points_button)
@@ -876,6 +884,10 @@ class SettingsView(View):
 
         if action == "store_points":
             await self._toggle_store_points(interaction)
+            return
+
+        if action == "random_assignment":
+            await self._toggle_random_assignment(interaction)
             return
 
         settings = GuildSettings()
