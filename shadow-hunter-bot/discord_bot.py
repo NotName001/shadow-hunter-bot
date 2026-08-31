@@ -112,7 +112,7 @@ class GuildSettings:
 
 intents = discord.Intents.default()
 intents.message_content = True
-bot = commands.Bot(command_prefix="!", intents=intents)
+bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
 active_guilds: set[int] = set()
 guild_settings: dict[int, GuildSettings] = {}
 player_stats: dict[int, PlayerStats] = {}
@@ -719,7 +719,7 @@ class SettingsView(View):
         if action == "role_set":
             role_view = RoleSettingsView(self)
             await interaction.response.send_message(
-                "👑 اختر الرتبة المسموح لها باستخدام `!صائد`:",
+                "👑 اختر الرتبة المسموح لها باستخدام خيار **بدء لعبة** من القائمة:",
                 view=role_view,
                 ephemeral=True,
             )
@@ -1827,8 +1827,321 @@ def settings_text(guild: discord.Guild, settings: GuildSettings) -> str:
     )
 
 
-@bot.command(name="شرح", aliases=["مساعدة", "طريقة_اللعب"])
+class MenuContext:
+    """Small context adapter for menu responses sent as ephemeral followups."""
+
+    def __init__(self, interaction: discord.Interaction) -> None:
+        self.author = interaction.user
+        self.guild = interaction.guild
+        self.channel = interaction.channel
+        self._interaction = interaction
+
+    async def send(self, *args: object, **kwargs: object) -> discord.Message:
+        kwargs["ephemeral"] = True
+        kwargs["wait"] = True
+        return await self._interaction.followup.send(*args, **kwargs)
+
+
+class MenuGameContext(MenuContext):
+    """Context adapter that posts the actual game panel publicly in-channel."""
+
+    async def send(self, *args: object, **kwargs: object) -> discord.Message:
+        if self.channel is None:
+            raise RuntimeError("The game menu must be used inside a channel")
+        return await self.channel.send(*args, **kwargs)
+
+
+class ToolsMenuView(View):
+    """Player tools section containing points, shop, and abilities."""
+
+    def __init__(self, player: discord.Member) -> None:
+        super().__init__(timeout=300)
+        self.player = player
+        self.message: discord.Message | None = None
+        options = [
+            discord.SelectOption(
+                label="نقاطي",
+                value="points",
+                description="عرض رصيد النقاط والأدوات",
+                emoji="💰",
+            ),
+            discord.SelectOption(
+                label="المتجر",
+                value="shop",
+                description="شراء أدوات بالنقاط",
+                emoji="🛍️",
+            ),
+            discord.SelectOption(
+                label="قدراتي",
+                value="abilities",
+                description="تفعيل قدرة واحدة من الأدوات المملوكة",
+                emoji="✨",
+            ),
+            discord.SelectOption(
+                label="شرح القدرات",
+                value="abilities_help",
+                description="معرفة طريقة عمل الأدوات والقدرات",
+                emoji="📖",
+            ),
+        ]
+        select = Select(
+            placeholder="اختر من قسم القدرات والمتجر والنقاط",
+            options=options,
+            custom_id="menu:tools",
+        )
+        select.callback = self._handle_selection
+        self.add_item(select)
+
+    async def _handle_selection(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.player.id:
+            await interaction.response.send_message(
+                "هذه القائمة ليست مخصصة لك.",
+                ephemeral=True,
+            )
+            return
+
+        select = self.children[0]
+        if not isinstance(select, Select) or not select.values:
+            await interaction.response.send_message(
+                "اختر خياراً من القائمة أولاً.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        context = MenuContext(interaction)
+        action = select.values[0]
+        if action == "points":
+            await my_points(context)
+        elif action == "shop":
+            await shop(context)
+        elif action == "abilities":
+            await my_abilities(context)
+        else:
+            await abilities_help(context)
+
+    async def on_timeout(self) -> None:
+        await disable_view(self, self.message)
+
+
+class GameInfoMenuView(View):
+    """Game explanation section containing guide, maps, and status."""
+
+    def __init__(self, player: discord.Member) -> None:
+        super().__init__(timeout=300)
+        self.player = player
+        self.message: discord.Message | None = None
+        options = [
+            discord.SelectOption(
+                label="شرح اللعبة",
+                value="guide",
+                description="طريقة اللعب وقواعد الفوز",
+                emoji="📖",
+            ),
+            discord.SelectOption(
+                label="الخرائط والأماكن",
+                value="maps",
+                description="عرض الخرائط والتلميحات",
+                emoji="🗺️",
+            ),
+            discord.SelectOption(
+                label="حالة اللعبة",
+                value="status",
+                description="عرض حالة السيرفر واللعبة",
+                emoji="📊",
+            ),
+        ]
+        select = Select(
+            placeholder="اختر من قسم شرح اللعبة",
+            options=options,
+            custom_id="menu:game-info",
+        )
+        select.callback = self._handle_selection
+        self.add_item(select)
+
+    async def _handle_selection(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.player.id:
+            await interaction.response.send_message(
+                "هذه القائمة ليست مخصصة لك.",
+                ephemeral=True,
+            )
+            return
+
+        select = self.children[0]
+        if not isinstance(select, Select) or not select.values:
+            await interaction.response.send_message(
+                "اختر خياراً من القائمة أولاً.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        context = MenuContext(interaction)
+        action = select.values[0]
+        if action == "guide":
+            await game_help(context)
+        elif action == "maps":
+            await maps_help(context)
+        else:
+            await game_status(context)
+
+    async def on_timeout(self) -> None:
+        await disable_view(self, self.message)
+
+
+class MainMenuView(View):
+    """Main menu grouping every user-facing action into clear sections."""
+
+    def __init__(self, player: discord.Member) -> None:
+        super().__init__(timeout=300)
+        self.player = player
+        self.message: discord.Message | None = None
+        options = [
+            discord.SelectOption(
+                label="قسم الإدارة",
+                value="admin",
+                description="إعدادات السيرفر وإدارة اللعبة",
+                emoji="⚙️",
+            ),
+            discord.SelectOption(
+                label="القدرات والمتجر والنقاط",
+                value="tools",
+                description="الرصيد والأدوات والقدرات",
+                emoji="🛍️",
+            ),
+            discord.SelectOption(
+                label="شرح اللعبة",
+                value="game_info",
+                description="الشرح والخرائط وحالة اللعبة",
+                emoji="📚",
+            ),
+            discord.SelectOption(
+                label="بدء لعبة",
+                value="start",
+                description="فتح التسجيل لجولة جديدة",
+                emoji="🎮",
+            ),
+        ]
+        select = Select(
+            placeholder="اختر قسماً من القائمة الرئيسية",
+            options=options,
+            custom_id="menu:main",
+        )
+        select.callback = self._handle_selection
+        self.add_item(select)
+
+    async def _handle_selection(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.player.id:
+            await interaction.response.send_message(
+                "هذه القائمة ليست مخصصة لك.",
+                ephemeral=True,
+            )
+            return
+
+        select = self.children[0]
+        if not isinstance(select, Select) or not select.values:
+            await interaction.response.send_message(
+                "اختر قسماً من القائمة أولاً.",
+                ephemeral=True,
+            )
+            return
+
+        action = select.values[0]
+        if action == "admin":
+            if not self.player.guild_permissions.manage_guild:
+                await interaction.response.send_message(
+                    "❌ قسم الإدارة متاح فقط لمن يملك صلاحية **إدارة السيرفر**.",
+                    ephemeral=True,
+                )
+                return
+            settings_view = SettingsView(self.player)
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    title="⚙️ قسم الإدارة",
+                    description=(
+                        "اختر أمراً إدارياً من القائمة أسفل الرسالة.\n"
+                        "التغييرات لا يمكن تنفيذها أثناء وجود لعبة جارية."
+                    ),
+                    color=discord.Color.orange(),
+                ).add_field(
+                    name="الإعدادات الحالية",
+                    value=settings_text(
+                        interaction.guild,
+                        get_guild_settings(interaction.guild.id),
+                    ),
+                    inline=False,
+                ),
+                view=settings_view,
+                ephemeral=True,
+            )
+            settings_view.message = await interaction.original_response()
+            return
+
+        if action == "tools":
+            tools_view = ToolsMenuView(self.player)
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    title="🛍️ القدرات والمتجر والنقاط",
+                    description=(
+                        "اختر من القائمة: اعرض نقاطك، اشترِ أداة، "
+                        "أو فعّل قدرة واحدة."
+                    ),
+                    color=discord.Color.purple(),
+                ),
+                view=tools_view,
+                ephemeral=True,
+            )
+            tools_view.message = await interaction.original_response()
+            return
+
+        if action == "game_info":
+            info_view = GameInfoMenuView(self.player)
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    title="📚 قسم شرح اللعبة",
+                    description=(
+                        "اختر شرح اللعبة أو الخرائط والأماكن أو حالة السيرفر."
+                    ),
+                    color=discord.Color.blurple(),
+                ),
+                view=info_view,
+                ephemeral=True,
+            )
+            info_view.message = await interaction.original_response()
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        await start_game(MenuGameContext(interaction))
+        await interaction.followup.send(
+            "✅ تم فتح تسجيل اللعبة في القناة.",
+            ephemeral=True,
+        )
+
+    async def on_timeout(self) -> None:
+        await disable_view(self, self.message)
+
+
+@bot.command(name="منيو", aliases=["قائمة"])
 @commands.guild_only()
+async def main_menu(ctx: commands.Context[commands.Bot]) -> None:
+    """Open the only user-facing command menu."""
+
+    if not isinstance(ctx.author, discord.Member):
+        return
+    view = MainMenuView(ctx.author)
+    view.message = await ctx.send(
+        embed=discord.Embed(
+            title="🌑 قائمة صائد الظلال",
+            description=(
+                "كل وظائف البوت موجودة هنا في أقسام واضحة.\n"
+                "اختر القسم المناسب من القائمة أسفل الرسالة."
+            ),
+            color=discord.Color.dark_purple(),
+        ),
+        view=view,
+    )
+
+
 async def game_help(ctx: commands.Context[commands.Bot]) -> None:
     """Show the full game guide."""
 
@@ -1843,7 +2156,7 @@ async def game_help(ctx: commands.Context[commands.Bot]) -> None:
     embed.add_field(
         name="🎮 طريقة اللعب",
         value=(
-            f"1. افتح التسجيل بالأمر `!صائد` ({JOIN_SECONDS} ثانية).\n"
+            f"1. اختر **بدء لعبة** من القائمة الرئيسية ({JOIN_SECONDS} ثانية).\n"
             "2. يضغط كل لاعب زر إظهار دوره، وتبقى الأدوار مخفية.\n"
             f"3. يختار المختبئون مكاناً خلال {HIDE_SECONDS} ثانية.\n"
             f"4. يحصل كل صياد على تلميح، {HUNT_ATTEMPTS} محاولتين، ورادار واحد.\n"
@@ -1863,21 +2176,15 @@ async def game_help(ctx: commands.Context[commands.Bot]) -> None:
     embed.add_field(
         name="📚 أوامر المعلومات",
         value=(
-            "`!خرائط` — عرض كل الخرائط والأماكن والتلميحات.\n"
-            "`!قدرات` — شرح الرادار والنقل والهروب وتعطل الطريق.\n"
-            "`!نقاطي` — عرض النقاط والأدوات المملوكة.\n"
-            "`!متجر` أو `!متحر` — شراء أدوات بالنقاط.\n"
-            "`!قدراتي` — تفعيل قدرة واحدة من الأدوات المملوكة.\n"
-            "`!حالة` — عرض إعدادات السيرفر وحالة اللعبة."
+            "استخدم `!منيو` لفتح كل الأقسام والأوامر.\n"
+            "توجد أقسام منفصلة للإدارة، والقدرات والمتجر والنقاط، وشرح اللعبة."
         ),
         inline=False,
     )
-    embed.set_footer(text="استخدم !إعدادات لمعرفة أوامر الإدارة.")
+    embed.set_footer(text="استخدم !منيو لفتح القائمة الرئيسية.")
     await ctx.send(embed=embed)
 
 
-@bot.command(name="خرائط", aliases=["خريطة", "أماكن"])
-@commands.guild_only()
 async def maps_help(ctx: commands.Context[commands.Bot]) -> None:
     """Show all maps, locations, and clues."""
 
@@ -1898,8 +2205,6 @@ async def maps_help(ctx: commands.Context[commands.Bot]) -> None:
     await ctx.send(embed=embed)
 
 
-@bot.command(name="قدرات", aliases=["القدرات", "مهارات"])
-@commands.guild_only()
 async def abilities_help(ctx: commands.Context[commands.Bot]) -> None:
     """Show the abilities and special rules."""
 
@@ -1945,15 +2250,13 @@ async def abilities_help(ctx: commands.Context[commands.Bot]) -> None:
         value=(
             "للمختبئ: مجسم التمويه **250** نقطة، وعباءة الإخفاء **400** نقطة.\n"
             "للصائد: رادار معزز **300** نقطة، ودرع الطريق **350** نقطة.\n"
-            "استخدم `!متجر` للشراء و`!قدراتي` لتفعيل أداة واحدة."
+            "افتح قسم القدرات والمتجر والنقاط من خلال `!منيو`."
         ),
         inline=False,
     )
     await ctx.send(embed=embed)
 
 
-@bot.command(name="نقاطي", aliases=["نقاط", "رصيدي"])
-@commands.guild_only()
 async def my_points(ctx: commands.Context[commands.Bot]) -> None:
     """Show the invoking player's persistent points and inventory."""
 
@@ -1980,8 +2283,6 @@ async def my_points(ctx: commands.Context[commands.Bot]) -> None:
     await ctx.send(embed=embed)
 
 
-@bot.command(name="متجر", aliases=["متحر"])
-@commands.guild_only()
 async def shop(ctx: commands.Context[commands.Bot]) -> None:
     """Show the shop and let the invoking member purchase one item."""
 
@@ -2007,8 +2308,6 @@ async def shop(ctx: commands.Context[commands.Bot]) -> None:
     view.message = await ctx.send(embed=embed, view=view)
 
 
-@bot.command(name="قدراتي", aliases=["قدرتي", "أدواتي"])
-@commands.guild_only()
 async def my_abilities(ctx: commands.Context[commands.Bot]) -> None:
     """Show owned tools and provide a one-choice activation menu."""
 
@@ -2016,7 +2315,7 @@ async def my_abilities(ctx: commands.Context[commands.Bot]) -> None:
         return
     if not any(inventory_count(ctx.author.id, item_id) > 0 for item_id in SHOP_ITEMS):
         await ctx.send(
-            "🎒 لا تملك أي أداة بعد. استخدم `!متجر` لشراء أدوات."
+            "🎒 لا تملك أي أداة بعد. افتح قسم المتجر من خلال `!منيو`."
         )
         return
 
@@ -2041,8 +2340,6 @@ async def my_abilities(ctx: commands.Context[commands.Bot]) -> None:
     view.message = await ctx.send(embed=embed, view=view)
 
 
-@bot.command(name="حالة", aliases=["وضع", "إعدادات_الحالة"])
-@commands.guild_only()
 async def game_status(ctx: commands.Context[commands.Bot]) -> None:
     """Show the current server settings and activity."""
 
@@ -2058,135 +2355,6 @@ async def game_status(ctx: commands.Context[commands.Bot]) -> None:
     await ctx.send(embed=embed)
 
 
-@bot.command(name="إعدادات", aliases=["إعداد"])
-@commands.guild_only()
-@commands.has_guild_permissions(manage_guild=True)
-async def configure_game(
-    ctx: commands.Context[commands.Bot],
-    action: str | None = None,
-    value: str | None = None,
-) -> None:
-    """Configure the game for this server while no game is active."""
-
-    if ctx.guild is None:
-        return
-
-    if action is None:
-        settings_view = SettingsView(ctx.author)
-        settings_view.message = await ctx.send(
-            embed=discord.Embed(
-                title="⚙️ لوحة إعدادات صائد الظلال",
-                description=(
-                    "اختر أمراً إدارياً من القائمة أسفل الرسالة.\n"
-                    "يمكن فقط لمن يملك صلاحية **إدارة السيرفر** استخدام هذه اللوحة."
-                ),
-                color=discord.Color.orange(),
-            ).add_field(
-                name="الإعدادات الحالية",
-                value=settings_text(ctx.guild, get_guild_settings(ctx.guild.id)),
-                inline=False,
-            ),
-            view=settings_view,
-        )
-        return
-
-    settings = get_guild_settings(ctx.guild.id)
-    normalized_action = action.casefold()
-
-    if normalized_action in {"عرض", "show"}:
-        await ctx.send(
-            embed=discord.Embed(
-                title="⚙️ إعدادات السيرفر الحالية",
-                description=settings_text(ctx.guild, settings),
-                color=discord.Color.blurple(),
-            )
-        )
-        return
-
-    if ctx.guild.id in active_guilds:
-        await ctx.send("⚠️ لا يمكن تغيير الإعدادات أثناء وجود لعبة جارية.")
-        return
-
-    if normalized_action in {"رتبة", "role"}:
-        if value and value.casefold() in {"إزالة", "ازالة", "remove", "off"}:
-            settings.start_role_id = None
-            await ctx.send("✅ تم إلغاء شرط الرتبة، ويمكن لأي عضو بدء اللعبة.")
-            return
-        if not ctx.message.role_mentions:
-            await ctx.send(
-                "❌ استخدم الأمر هكذا: `!إعدادات رتبة @اسم_الرتبة` "
-                "أو `!إعدادات رتبة إزالة`."
-            )
-            return
-        role = ctx.message.role_mentions[0]
-        settings.start_role_id = role.id
-        await ctx.send(
-            f"✅ تم تحديد {role.mention} كرتبة مسموح لها ببدء اللعبة."
-        )
-        return
-
-    if normalized_action in {"لاعبين", "اللاعبين", "players"}:
-        try:
-            max_players = int(value or "")
-        except ValueError:
-            max_players = 0
-        if not MIN_PLAYERS <= max_players <= MAX_CONFIGURED_PLAYERS:
-            await ctx.send(
-                f"❌ عدد اللاعبين يجب أن يكون بين {MIN_PLAYERS} و"
-                f"{MAX_CONFIGURED_PLAYERS}."
-            )
-            return
-        settings.max_players = max_players
-        if settings.hunter_count >= max_players:
-            settings.hunter_count = max(1, max_players - 1)
-        await ctx.send(
-            f"✅ الحد الأقصى للاعبين أصبح **{max_players}**."
-        )
-        return
-
-    if normalized_action in {"صياد", "صيادين", "الصيادين", "hunters"}:
-        try:
-            hunter_count = int(value or "")
-        except ValueError:
-            hunter_count = 0
-        maximum = min(MAX_CONFIGURED_HUNTERS, settings.max_players - 1)
-        if not 1 <= hunter_count <= maximum:
-            await ctx.send(
-                f"❌ عدد الصيادين يجب أن يكون بين 1 و{maximum} "
-                "حسب إعداد اللاعبين."
-            )
-            return
-        settings.hunter_count = hunter_count
-        await ctx.send(
-            f"✅ سيشارك **{hunter_count}** صيادين في كل جولة."
-        )
-        return
-
-    if normalized_action in {"إعادة", "اعادة", "reset"}:
-        guild_settings.pop(ctx.guild.id, None)
-        await ctx.send("✅ تمت إعادة إعدادات السيرفر للوضع الافتراضي.")
-        return
-
-    await ctx.send(
-        "❌ أمر غير معروف. استخدم `!إعدادات` لعرض قائمة أوامر الإعداد."
-    )
-
-
-@configure_game.error
-async def configure_game_error(
-    ctx: commands.Context[commands.Bot],
-    error: commands.CommandError,
-) -> None:
-    if isinstance(error, commands.NoPrivateMessage):
-        await ctx.send("❌ هذا الأمر متاح داخل السيرفر فقط.")
-    elif isinstance(error, commands.MissingPermissions):
-        await ctx.send("❌ تحتاج إلى صلاحية **إدارة السيرفر** لتعديل الإعدادات.")
-    else:
-        logger.error("Settings command error", exc_info=error)
-
-
-@bot.command(name="صائد")
-@commands.guild_only()
 async def start_game(ctx: commands.Context[commands.Bot]) -> None:
     """Start a two-round Shadow Hunter game in the current server."""
 
@@ -2222,17 +2390,6 @@ async def start_game(ctx: commands.Context[commands.Bot]) -> None:
     except Exception:
         active_guilds.discard(ctx.guild.id)
         raise
-
-
-@start_game.error
-async def start_game_error(
-    ctx: commands.Context[commands.Bot],
-    error: commands.CommandError,
-) -> None:
-    if isinstance(error, commands.NoPrivateMessage):
-        await ctx.send("❌ الأمر ده متاح بس جوه السيرفر، مش في الرسائل الخاصة.")
-        return
-    logger.error("Command error in %s", ctx.command, exc_info=error)
 
 
 def get_token() -> str:

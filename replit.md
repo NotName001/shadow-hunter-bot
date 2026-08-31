@@ -32,14 +32,14 @@
 - One active round per Discord server prevents overlapping games and confusing button interactions.
 - Active round state and server settings are intentionally in memory; restarting the process clears them.
 - Player points and purchased tools are persisted in a local JSON file, so the reward wallet survives bot restarts without adding database setup.
-- Administrative settings are primarily exposed through one `!إعدادات` select-menu panel; legacy text subcommands remain supported.
+- All user-facing actions are exposed through the `!منيو` select-menu hub, grouped into administration, tools/points, and game information. The old text commands are intentionally not registered.
 - `DISCORD_BOT_TOKEN` is read at startup from Replit Secrets; `DISCORD_TOKEN` remains a legacy fallback for compatibility.
 - Role instructions use Discord ephemeral responses in the same channel; the bot does not send game instructions by DM.
-- Server settings are held in memory per guild. Managers can assign a start role, change the player cap, and configure 1–5 hunters with `!إعدادات`.
+- Server settings are held in memory per guild. Managers can assign a start role, change the player cap, and configure 1–5 hunters through the administration section of `!منيو`.
 
 ## Product
 
-Players join with a button, then play two rounds on the palace and farm maps in random order. Hiders choose hidden Arabic map locations, while randomly selected hunters receive a clue, two search attempts, and one radar use per round. Hunters earn 20 points per catch; surviving hiders earn 50 points per round. `!متجر`/`!متحر` sells role-specific tools and `!قدراتي` arms one owned tool at a time.
+Players open `!منيو`, choose **بدء لعبة**, then join with a button and play two rounds on the palace and farm maps in random order. Hiders choose hidden Arabic map locations, while randomly selected hunters receive a clue, two search attempts, and one radar use per round. Hunters earn 20 points per catch; surviving hiders earn 50 points per round. The tools and points section sells role-specific tools and arms one owned tool at a time.
 
 ## User preferences
 
