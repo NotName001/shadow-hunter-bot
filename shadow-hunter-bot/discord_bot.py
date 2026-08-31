@@ -1697,6 +1697,56 @@ class JoinView(View):
                 logger.debug("Could not update the participant embed", exc_info=True)
 
     @discord.ui.button(
+        label="خروج من اللعبة 🚪",
+        style=discord.ButtonStyle.secondary,
+        custom_id="join:leave",
+    )
+    async def leave_game(
+        self,
+        interaction: discord.Interaction,
+        button: Button[View],
+    ) -> None:
+        if not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message(
+                "هذا الخيار متاح داخل السيرفر فقط.",
+                ephemeral=True,
+            )
+            return
+
+        if self.round_started or self.cancelled:
+            await interaction.response.send_message(
+                "انتهى وقت التسجيل ولا يمكن الخروج الآن.",
+                ephemeral=True,
+            )
+            return
+
+        player = next(
+            (
+                participant
+                for participant in self.players
+                if participant.id == interaction.user.id
+            ),
+            None,
+        )
+        if player is None:
+            await interaction.response.send_message(
+                "أنت لست مشاركاً في هذه اللعبة.",
+                ephemeral=True,
+            )
+            return
+
+        self.players.remove(player)
+        await interaction.response.send_message(
+            "🚪 خرجت من اللعبة بنجاح. يمكنك الانضمام مرة أخرى قبل انتهاء التسجيل.",
+            ephemeral=True,
+        )
+        if self.message is not None:
+            try:
+                await self.message.edit(embed=self.build_embed(), view=self)
+            except (discord.NotFound, discord.HTTPException):
+                logger.debug("Could not update the participant list after leaving", exc_info=True)
+
+    @discord.ui.button(
         label="إيقاف اللعبة ⛔",
         style=discord.ButtonStyle.danger,
         custom_id="join:stop",
