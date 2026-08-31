@@ -32,7 +32,7 @@
 - One active round per Discord server prevents overlapping games and confusing button interactions.
 - Active round state and server settings are intentionally in memory; restarting the process clears them.
 - Player points and purchased tools are persisted in a local JSON file, so the reward wallet survives bot restarts without adding database setup.
-- All user-facing actions are exposed through the `!منيو` select-menu hub, grouped into administration, tools/points, and game information. The old text commands are intentionally not registered.
+- All user-facing actions are exposed through the `!منيو` select-menu hub, grouped into administration, tools/points, and game information. The old text commands are intentionally not registered; `!صائد` is retained as the direct game-start shortcut.
 - `DISCORD_BOT_TOKEN` is read at startup from Replit Secrets; `DISCORD_TOKEN` remains a legacy fallback for compatibility.
 - Role instructions use Discord ephemeral responses in the same channel; the bot does not send game instructions by DM.
 - Server settings are held in memory per guild. Managers can assign a start role, change the player cap, and configure 1–5 hunters through the administration section of `!منيو`.

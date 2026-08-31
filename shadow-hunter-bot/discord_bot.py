@@ -1592,15 +1592,22 @@ async def run_round(
         }
     )
 
-    if not hiding_spots:
-        await ctx.send("لم يختبئ أحد! انتهت هذه الجولة.")
-        return
+    randomly_assigned_players: list[discord.Member] = []
+    available_locations = tuple(locations)
 
-    silent_players = set(hiders) - set(hiding_spots)
-    if silent_players:
+    for player in hiders:
+        if player in hiding_spots:
+            continue
+
+        hiding_spots[player] = random.choice(available_locations)
+        randomly_assigned_players.append(player)
+
+    if randomly_assigned_players:
         await ctx.send(
-            "⏰ انتهى وقت الاختباء. اللاعبون الذين لم يختاروا مكاناً "
-            "خرجوا من الجولة."
+            "⏰ انتهى وقت الاختباء. تم اختيار أماكن عشوائية للمختبئين الذين "
+            "لم يضغطوا على أي مكان: "
+            + ", ".join(player.mention for player in randomly_assigned_players)
+            + "."
         )
 
     used_locations = list(set(hiding_spots.values()))
@@ -2355,6 +2362,8 @@ async def game_status(ctx: commands.Context[commands.Bot]) -> None:
     await ctx.send(embed=embed)
 
 
+@bot.command(name="صائد")
+@commands.guild_only()
 async def start_game(ctx: commands.Context[commands.Bot]) -> None:
     """Start a two-round Shadow Hunter game in the current server."""
 
@@ -2390,6 +2399,17 @@ async def start_game(ctx: commands.Context[commands.Bot]) -> None:
     except Exception:
         active_guilds.discard(ctx.guild.id)
         raise
+
+
+@start_game.error
+async def start_game_error(
+    ctx: commands.Context[commands.Bot],
+    error: commands.CommandError,
+) -> None:
+    if isinstance(error, commands.NoPrivateMessage):
+        await ctx.send("❌ الأمر `!صائد` متاح داخل السيرفر فقط.")
+        return
+    logger.error("Command error in %s", ctx.command, exc_info=error)
 
 
 def get_token() -> str:
