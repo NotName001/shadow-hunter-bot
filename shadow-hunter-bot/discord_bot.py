@@ -29,7 +29,7 @@ MAX_PLAYERS: Final = 10
 MIN_PLAYERS: Final = 2
 MAX_CONFIGURED_PLAYERS: Final = 25
 MAX_CONFIGURED_HUNTERS: Final = 5
-JOIN_SECONDS: Final = 15
+JOIN_SECONDS: Final = 30
 HIDE_SECONDS: Final = 20
 HUNT_SECONDS: Final = 45
 HUNT_ATTEMPTS: Final = 2
@@ -1494,7 +1494,12 @@ class JoinView(View):
             ),
             inline=False,
         )
-        embed.set_footer(text="لا تشارك مكان اختبائك مع أي لاعب آخر.")
+        embed.set_footer(
+            text=(
+                f"⏱️ المتبقي: {self.seconds_left} ثانية • "
+                "لا تشارك مكان اختبائك مع أي لاعب آخر."
+            )
+        )
         return embed
 
     def can_stop_game(self, member: discord.Member) -> bool:
