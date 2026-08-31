@@ -1580,10 +1580,38 @@ class JoinView(View):
         self.message: discord.Message | None = None
         self.on_round_finished = on_round_finished
         self.settings = settings
+        self.registration_max_players = settings.max_players
+        self.registration_hunter_count = settings.hunter_count
         self.round_started = False
         self.cancelled = False
         self.seconds_left = JOIN_SECONDS
         self.status_text: str | None = None
+        self.capacity_notice: str | None = None
+
+    def expand_registration_if_full(self) -> str | None:
+        """Increase capacity only for this registration when it fills up."""
+
+        if len(self.players) < self.registration_max_players:
+            return None
+        if self.registration_max_players >= MAX_CONFIGURED_PLAYERS:
+            return None
+
+        previous_max = self.registration_max_players
+        self.registration_max_players = min(
+            MAX_CONFIGURED_PLAYERS,
+            previous_max + 5,
+        )
+        self.registration_hunter_count = min(
+            MAX_CONFIGURED_HUNTERS,
+            self.registration_hunter_count + 1,
+            self.registration_max_players - 1,
+        )
+        self.capacity_notice = (
+            f"📈 اكتملت السعة السابقة **{previous_max} لاعباً**، "
+            f"فتمت زيادة التسجيل إلى **{self.registration_max_players}** "
+            f"لاعباً ورفع عدد الصيادين إلى **{self.registration_hunter_count}**."
+        )
+        return self.capacity_notice
 
     def build_embed(self) -> discord.Embed:
         participants = (
@@ -1593,17 +1621,23 @@ class JoinView(View):
             )
             or "لا يوجد مشاركون حتى الآن."
         )
+        description = self.status_text or (
+            f"اضغط على زر الانضمام خلال **{self.seconds_left} ثانية**.\n"
+            "بعدها سيختبئ اللاعبون في أماكن سرية، ويحاول الصائد العثور عليهم."
+        )
+        if self.capacity_notice and self.status_text is None:
+            description += f"\n\n{self.capacity_notice}"
+
         embed = discord.Embed(
             title="🎮 صائد الظلال",
-            description=self.status_text
-            or (
-                f"اضغط على زر الانضمام خلال **{self.seconds_left} ثانية**.\n"
-                "بعدها سيختبئ اللاعبون في أماكن سرية، ويحاول الصائد العثور عليهم."
-            ),
+            description=description,
             color=discord.Color.dark_purple(),
         )
         embed.add_field(
-            name=f"المشاركون ({len(self.players)}/{self.settings.max_players})",
+            name=(
+                f"المشاركون ({len(self.players)}/"
+                f"{self.registration_max_players})"
+            ),
             value=participants,
             inline=False,
         )
@@ -1670,7 +1704,7 @@ class JoinView(View):
             )
             return
 
-        if len(self.players) >= self.settings.max_players:
+        if len(self.players) >= self.registration_max_players:
             await interaction.response.send_message(
                 "اكتمل عدد اللاعبين المسموح به!",
                 ephemeral=True,
@@ -1685,9 +1719,15 @@ class JoinView(View):
             return
 
         self.players.append(interaction.user)
-        await interaction.response.send_message(
+        capacity_notice = self.expand_registration_if_full()
+        response = (
             f"تم انضمامك بنجاح! "
-            f"({len(self.players)}/{self.settings.max_players})",
+            f"({len(self.players)}/{self.registration_max_players})"
+        )
+        if capacity_notice:
+            response += f"\n{capacity_notice}"
+        await interaction.response.send_message(
+            response,
             ephemeral=True,
         )
         if self.message is not None:
@@ -1819,7 +1859,7 @@ class JoinView(View):
         await run_game(
             self.ctx,
             self.players,
-            self.settings.hunter_count,
+            self.registration_hunter_count,
             self.settings.auto_assign_random_spot,
             self.on_round_finished,
         )

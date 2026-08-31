@@ -37,6 +37,7 @@
 - Role instructions and location confirmations use Discord ephemeral responses in the same channel; public game boards show location names and buttons without revealing any player's selected location, and the bot does not send game instructions by DM.
 - Server settings are held in memory per guild. Managers can assign a start role, change the player cap, configure 1–5 hunters, toggle random spot assignment for hiders who miss the hiding deadline, and block or allow the store and points section through the administration section of `!منيو`.
 - Each hunt result opens an 8-second public relocation board for surviving hiders; their new location is confirmed privately, then the public hunter location board stays available for the next attempt.
+- Registration capacity expands only within the current game when full: it adds up to 5 player slots and one hunter, capped by the configured limits; the second round uses the same expanded roster and hunter count without changing guild settings.
 
 ## Product
 
