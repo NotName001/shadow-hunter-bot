@@ -1269,6 +1269,9 @@ class HuntView(View):
         caught_players: set[discord.Member],
         on_all_hiders_found: Callable[[], Awaitable[None]],
         on_next_attempt: Callable[[], Awaitable[None]],
+        on_new_search_window: (
+            Callable[["HuntView"], Awaitable[None]] | None
+        ) = None,
     ) -> None:
         super().__init__(timeout=HUNT_SECONDS)
         self.hunter = hunter
@@ -1280,6 +1283,7 @@ class HuntView(View):
         self.caught_players = caught_players
         self.on_all_hiders_found = on_all_hiders_found
         self.on_next_attempt = on_next_attempt
+        self.on_new_search_window = on_new_search_window
         self.radar_uses_left = 1
         if armed_abilities.get(hunter.id) == "reinforced_radar":
             self.radar_uses_left += 1
@@ -1526,6 +1530,8 @@ class HuntView(View):
                 item.disabled = True
         try:
             await self.on_next_attempt()
+            if not self.finished and self.on_new_search_window is not None:
+                await self.on_new_search_window(self)
         finally:
             self.is_repositioning = False
             if not self.finished:
@@ -2148,6 +2154,7 @@ async def run_round(
     clue = locations[clue_location]
     hunt_views: list[HuntView] = []
     hunt_views_by_player: dict[int, HuntView] = {}
+    hunter_interactions: dict[int, discord.Interaction] = {}
     hunt_opened = asyncio.Event()
     caught_players: set[discord.Member] = set()
     relocation_lock = asyncio.Lock()
@@ -2234,7 +2241,7 @@ async def run_round(
             await disable_view(relocation_view, relocation_view.message)
             relocation_view.stop()
             await ctx.send(
-                "⏱️ انتهت فرصة تغيير المكان. أعيدت أزرار الصائد للمحاولة التالية."
+                "⏱️ انتهت فرصة تغيير المكان. ستصل للصائد الآن نافذة تفتيش جديدة."
             )
 
     async def notify_hiders_of_departure(location: str) -> None:
@@ -2280,12 +2287,38 @@ async def run_round(
     async def publish_hunter_event(message: str) -> None:
         await ctx.send(message)
 
+    async def send_new_hunt_window(view: HuntView) -> None:
+        """Replace the old private panel with a search-only panel."""
+
+        interaction = hunter_interactions.get(view.hunter.id)
+        if interaction is None or view.finished:
+            return
+
+        await disable_view(view, view.message)
+        view._restore_controls()
+        try:
+            view.message = await interaction.followup.send(
+                content=(
+                    "🔁 **نافذة تفتيش جديدة**\n"
+                    f"التلميح: *\"{clue}\"*\n"
+                    f"المحاولات المتبقية: **{view.attempts_left}**.\n"
+                    "اختر المكان الذي تريد تفتيشه. يمكنك استخدام الرادار "
+                    "من أزراره إذا بقيت لك نبضة."
+                ),
+                view=view,
+                ephemeral=True,
+                wait=True,
+            )
+        except discord.HTTPException:
+            logger.debug("Could not send the next private hunt window", exc_info=True)
+
     async def store_hunt_view(
         interaction: discord.Interaction,
         _player: discord.Member,
         view: View,
     ) -> None:
         if isinstance(view, HuntView):
+            hunter_interactions[view.hunter.id] = interaction
             previous_view = hunt_views_by_player.get(view.hunter.id)
             if previous_view is not None and previous_view is not view:
                 view.attempts_left = previous_view.attempts_left
@@ -2354,6 +2387,7 @@ async def run_round(
                 caught_players,
                 stop_hunt_views,
                 open_relocation_phase,
+                send_new_hunt_window,
             ),
         ),
         on_revealed=store_hunt_view,

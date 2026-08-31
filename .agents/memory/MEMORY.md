@@ -3,3 +3,4 @@
 - [Admin settings panel](admin-settings-panel.md) — use one protected select-menu entry point while retaining legacy text commands.
 - [Public location flow](public-location-flow.md) — show location controls publicly while keeping each selection ephemeral; reopen hider movement between hunter attempts.
 - [Registration timeout](registration-timeout.md) — the registration countdown starts the game directly; Discord View timeout remains only a guarded fallback.
+- [Hunt round windows](hunt-round-windows.md) — after hider relocation, send a fresh private search window without resetting hunter state.
