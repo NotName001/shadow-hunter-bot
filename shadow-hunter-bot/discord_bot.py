@@ -109,6 +109,7 @@ class GuildSettings:
     hunter_count: int = 1
     start_role_id: int | None = None
     auto_assign_random_spot: bool = True
+    store_points_enabled: bool = True
 
 
 intents = discord.Intents.default()
@@ -118,6 +119,7 @@ active_guilds: set[int] = set()
 guild_settings: dict[int, GuildSettings] = {}
 player_stats: dict[int, PlayerStats] = {}
 armed_abilities: dict[int, str] = {}
+main_menu_messages: dict[tuple[int, int, int], discord.Message] = {}
 
 
 def load_player_stats() -> None:
@@ -621,6 +623,14 @@ class SettingsView(View):
         )
         self.random_assignment_button.callback = self._toggle_random_assignment
         self.add_item(self.random_assignment_button)
+        self.store_points_button = Button(
+            label=self.store_points_button_label(),
+            style=self.store_points_button_style(),
+            emoji="🛍️",
+            custom_id="settings:store-points",
+        )
+        self.store_points_button.callback = self._toggle_store_points
+        self.add_item(self.store_points_button)
 
     def is_authorized(self, interaction: discord.Interaction) -> bool:
         return (
@@ -649,6 +659,22 @@ class SettingsView(View):
             else discord.ButtonStyle.secondary
         )
 
+    def store_points_button_label(self) -> str:
+        settings = get_guild_settings(self.guild_id)
+        return (
+            "حظر المتجر والنقاط"
+            if settings.store_points_enabled
+            else "تفعيل المتجر والنقاط"
+        )
+
+    def store_points_button_style(self) -> discord.ButtonStyle:
+        settings = get_guild_settings(self.guild_id)
+        return (
+            discord.ButtonStyle.success
+            if settings.store_points_enabled
+            else discord.ButtonStyle.secondary
+        )
+
     async def _toggle_random_assignment(
         self,
         interaction: discord.Interaction,
@@ -674,6 +700,35 @@ class SettingsView(View):
             "مفعّل: سيحصل كل مختبئ لم يختر مكاناً على مكان عشوائي."
             if settings.auto_assign_random_spot
             else "معطّل: من لا يختار مكاناً لن يُعيَّن له مكان تلقائياً."
+        )
+        await interaction.response.edit_message(view=self)
+        await interaction.followup.send(f"✅ {state_text}", ephemeral=True)
+
+    async def _toggle_store_points(
+        self,
+        interaction: discord.Interaction,
+    ) -> None:
+        if not self.is_authorized(interaction):
+            await interaction.response.send_message(
+                "هذه النافذة مخصصة لمدير السيرفر الذي فتح الإعدادات.",
+                ephemeral=True,
+            )
+            return
+        if self.game_is_active():
+            await interaction.response.send_message(
+                "⚠️ لا يمكن تغيير الإعدادات أثناء وجود لعبة جارية.",
+                ephemeral=True,
+            )
+            return
+
+        settings = get_guild_settings(self.guild_id)
+        settings.store_points_enabled = not settings.store_points_enabled
+        self.store_points_button.label = self.store_points_button_label()
+        self.store_points_button.style = self.store_points_button_style()
+        state_text = (
+            "مفعّل: يمكن للاعبين فتح المتجر وعرض نقاطهم."
+            if settings.store_points_enabled
+            else "معطّل: تم حظر المتجر والنقاط من قائمة اللاعبين."
         )
         await interaction.response.edit_message(view=self)
         await interaction.followup.send(f"✅ {state_text}", ephemeral=True)
@@ -817,6 +872,8 @@ class SettingsView(View):
         guild_settings[self.guild_id] = settings
         self.random_assignment_button.label = self.random_assignment_button_label()
         self.random_assignment_button.style = self.random_assignment_button_style()
+        self.store_points_button.label = self.store_points_button_label()
+        self.store_points_button.style = self.store_points_button_style()
         await interaction.response.send_message(
             "✅ تمت إعادة إعدادات السيرفر للوضع الافتراضي.",
             ephemeral=True,
@@ -1907,7 +1964,9 @@ def settings_text(guild: discord.Guild, settings: GuildSettings) -> str:
         f"• عدد الصيادين في كل جولة: **{settings.hunter_count}**\n"
         f"• المسموح له ببدء اللعبة: **{role_text}**\n"
         "• تعيين مكان عشوائي لمن لم يختر: **"
-        f"{'مفعّل' if settings.auto_assign_random_spot else 'معطّل'}**"
+        f"{'مفعّل' if settings.auto_assign_random_spot else 'معطّل'}**\n"
+        "• المتجر والنقاط: **"
+        f"{'مفعّل' if settings.store_points_enabled else 'محظور'}**"
     )
 
 
@@ -1992,9 +2051,20 @@ class ToolsMenuView(View):
             )
             return
 
+        action = select.values[0]
+        if (
+            action in {"points", "shop"}
+            and interaction.guild_id is not None
+            and not get_guild_settings(interaction.guild_id).store_points_enabled
+        ):
+            await interaction.response.send_message(
+                "🚫 المتجر والنقاط محظورة حالياً من إدارة السيرفر.",
+                ephemeral=True,
+            )
+            return
+
         await interaction.response.defer(ephemeral=True)
         context = MenuContext(interaction)
-        action = select.values[0]
         if action == "points":
             await my_points(context)
         elif action == "shop":
@@ -2163,13 +2233,19 @@ class MainMenuView(View):
 
         if action == "tools":
             tools_view = ToolsMenuView(self.player)
+            tools_description = (
+                "اختر من القائمة: اعرض نقاطك، اشترِ أداة، "
+                "أو فعّل قدرة واحدة."
+            )
+            if not get_guild_settings(interaction.guild.id).store_points_enabled:
+                tools_description = (
+                    "🚫 المتجر والنقاط محظورة حالياً من إدارة السيرفر.\n"
+                    "يمكنك استخدام خيار **قدراتي** إذا كانت لديك أدوات مملوكة."
+                )
             await interaction.response.send_message(
                 embed=discord.Embed(
                     title="🛍️ القدرات والمتجر والنقاط",
-                    description=(
-                        "اختر من القائمة: اعرض نقاطك، اشترِ أداة، "
-                        "أو فعّل قدرة واحدة."
-                    ),
+                    description=tools_description,
                     color=discord.Color.purple(),
                 ),
                 view=tools_view,
@@ -2205,6 +2281,17 @@ class MainMenuView(View):
         await disable_view(self, self.message)
 
 
+def build_main_menu_embed() -> discord.Embed:
+    return discord.Embed(
+        title="🌑 قائمة صائد الظلال",
+        description=(
+            "كل وظائف البوت موجودة هنا في أقسام واضحة.\n"
+            "اختر القسم المناسب من القائمة أسفل الرسالة."
+        ),
+        color=discord.Color.dark_purple(),
+    )
+
+
 @bot.command(name="منيو", aliases=["قائمة"])
 @commands.guild_only()
 async def main_menu(ctx: commands.Context[commands.Bot]) -> None:
@@ -2212,18 +2299,28 @@ async def main_menu(ctx: commands.Context[commands.Bot]) -> None:
 
     if not isinstance(ctx.author, discord.Member):
         return
+    menu_key = (ctx.guild.id, ctx.channel.id, ctx.author.id)
+    previous_message = main_menu_messages.get(menu_key)
+    if previous_message is not None:
+        view = MainMenuView(ctx.author)
+        try:
+            updated_message = await previous_message.edit(
+                embed=build_main_menu_embed(),
+                view=view,
+            )
+        except (discord.NotFound, discord.HTTPException):
+            main_menu_messages.pop(menu_key, None)
+        else:
+            view.message = updated_message
+            main_menu_messages[menu_key] = updated_message
+            return
+
     view = MainMenuView(ctx.author)
     view.message = await ctx.send(
-        embed=discord.Embed(
-            title="🌑 قائمة صائد الظلال",
-            description=(
-                "كل وظائف البوت موجودة هنا في أقسام واضحة.\n"
-                "اختر القسم المناسب من القائمة أسفل الرسالة."
-            ),
-            color=discord.Color.dark_purple(),
-        ),
+        embed=build_main_menu_embed(),
         view=view,
     )
+    main_menu_messages[menu_key] = view.message
 
 
 async def game_help(ctx: commands.Context[commands.Bot]) -> None:
@@ -2346,6 +2443,12 @@ async def my_points(ctx: commands.Context[commands.Bot]) -> None:
 
     if not isinstance(ctx.author, discord.Member):
         return
+    if (
+        ctx.guild is not None
+        and not get_guild_settings(ctx.guild.id).store_points_enabled
+    ):
+        await ctx.send("🚫 المتجر والنقاط محظورة حالياً من إدارة السيرفر.")
+        return
     stats = get_player_stats(ctx.author.id)
     active_item = armed_abilities.get(ctx.author.id)
     active_text = (
@@ -2371,6 +2474,12 @@ async def shop(ctx: commands.Context[commands.Bot]) -> None:
     """Show the shop and let the invoking member purchase one item."""
 
     if not isinstance(ctx.author, discord.Member):
+        return
+    if (
+        ctx.guild is not None
+        and not get_guild_settings(ctx.guild.id).store_points_enabled
+    ):
+        await ctx.send("🚫 المتجر والنقاط محظورة حالياً من إدارة السيرفر.")
         return
     stats = get_player_stats(ctx.author.id)
     embed = discord.Embed(
