@@ -30,14 +30,15 @@
 ## Architecture decisions
 
 - One active round per Discord server prevents overlapping games and confusing button interactions.
-- Round state is intentionally in memory for a lightweight first version; restarting the process clears active rounds.
+- Active round state and server settings are intentionally in memory; restarting the process clears them.
+- Player points and purchased tools are persisted in a local JSON file, so the reward wallet survives bot restarts without adding database setup.
 - `DISCORD_BOT_TOKEN` is read at startup from Replit Secrets; `DISCORD_TOKEN` remains a legacy fallback for compatibility.
 - Role instructions use Discord ephemeral responses in the same channel; the bot does not send game instructions by DM.
 - Server settings are held in memory per guild. Managers can assign a start role, change the player cap, and configure 1–5 hunters with `!إعدادات`.
 
 ## Product
 
-Players join with a button, then play two rounds on the palace and farm maps in random order. Hiders choose hidden Arabic map locations, while randomly selected hunters receive a clue, two search attempts, and one radar use per round.
+Players join with a button, then play two rounds on the palace and farm maps in random order. Hiders choose hidden Arabic map locations, while randomly selected hunters receive a clue, two search attempts, and one radar use per round. Hunters earn 20 points per catch; surviving hiders earn 50 points per round. `!متجر`/`!متحر` sells role-specific tools and `!قدراتي` arms one owned tool at a time.
 
 ## User preferences
 

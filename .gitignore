@@ -26,6 +26,8 @@ node_modules
 !.vscode/tasks.json
 !.vscode/launch.json
 !.vscode/extensions.json
+shadow-hunter-bot/player_data.json
+shadow-hunter-bot/player_data.json.tmp
 
 # misc
 /.sass-cache

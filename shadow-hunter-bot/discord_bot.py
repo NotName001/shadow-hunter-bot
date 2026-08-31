@@ -1,8 +1,4 @@
-"""Shadow Hunter, a small Arabic-language Discord hide-and-seek game.
-
-The bot intentionally keeps game state in memory: a round belongs to one
-Discord server and is discarded when it ends or the process restarts.
-"""
+"""Shadow Hunter, a small Arabic-language Discord hide-and-seek game."""
 
 from __future__ import annotations
 
@@ -149,15 +145,17 @@ def load_player_stats() -> None:
             continue
 
         raw_inventory = raw_stats.get("inventory", {})
-        inventory = (
-            {
-                item_id: max(0, int(quantity))
-                for item_id, quantity in raw_inventory.items()
-                if item_id in SHOP_ITEMS and int(quantity) > 0
-            }
-            if isinstance(raw_inventory, dict)
-            else {}
-        )
+        inventory: dict[str, int] = {}
+        if isinstance(raw_inventory, dict):
+            for item_id, raw_quantity in raw_inventory.items():
+                if item_id not in SHOP_ITEMS:
+                    continue
+                try:
+                    quantity = int(raw_quantity)
+                except (TypeError, ValueError):
+                    continue
+                if quantity > 0:
+                    inventory[item_id] = quantity
         player_stats[user_id] = PlayerStats(points=points, inventory=inventory)
 
 
@@ -306,7 +304,7 @@ async def disable_view(view: View, message: discord.Message | None) -> None:
     """Disable controls and reflect their final state in Discord."""
 
     for item in view.children:
-        if isinstance(item, Button):
+        if isinstance(item, (Button, Select)):
             item.disabled = True
 
     if message is not None:
@@ -784,7 +782,11 @@ class HuntView(View):
         self.attempts_left = HUNT_ATTEMPTS
         self.caught_players = caught_players
         self.on_all_hiders_found = on_all_hiders_found
-        self.radar_used = False
+        self.radar_uses_left = 1
+        if armed_abilities.get(hunter.id) == "reinforced_radar":
+            self.radar_uses_left += 1
+            armed_abilities.pop(hunter.id, None)
+        self.path_shield_active = armed_abilities.get(hunter.id) == "path_shield"
         self.radar_buttons: list[Button[View]] = []
         self.search_buttons: list[Button[View]] = []
         self.is_traveling = False
@@ -859,7 +861,24 @@ class HuntView(View):
             if self.finished:
                 return
 
-            if random.random() < BLOCKED_PATH_CHANCE:
+            path_blocked = random.random() < BLOCKED_PATH_CHANCE
+            if path_blocked and self.path_shield_active:
+                self.path_shield_active = False
+                if armed_abilities.get(self.hunter.id) == "path_shield":
+                    armed_abilities.pop(self.hunter.id, None)
+                self.is_traveling = False
+                self._restore_controls()
+                await self.on_hunter_event(
+                    f"🛡️ درع الطريق أنقذ الصائد {self.hunter.mention} من "
+                    f"تعطل الطريق إلى **{location}**!"
+                )
+                await self._edit_private_panel(
+                    f"🛡️ تجاهل درع الطريق تعطل الطريق إلى **{location}**.\n"
+                    "وصلت إلى الموقع ولم تُستهلك محاولة التفتيش."
+                )
+                return
+
+            if path_blocked:
                 self.is_traveling = False
                 self._restore_controls()
                 await self.on_hunter_event(
@@ -873,18 +892,35 @@ class HuntView(View):
                 return
 
             self.attempts_left -= 1
-            found = {
-                player
-                for player, player_location in self.hiding_spots.items()
-                if player_location == location
-                and player not in self.caught_players
-            }
+            found: set[discord.Member] = set()
+            decoys_used: list[discord.Member] = []
+            for player, player_location in self.hiding_spots.items():
+                if (
+                    player_location == location
+                    and player not in self.caught_players
+                ):
+                    if armed_abilities.get(player.id) == "decoy":
+                        armed_abilities.pop(player.id, None)
+                        decoys_used.append(player)
+                    else:
+                        found.add(player)
 
             if found:
                 self.caught_players.update(found)
+                award_points(self.hunter.id, HUNTER_CATCH_POINTS * len(found))
                 names = ", ".join(player.mention for player in found)
                 content = (
                     f"💥 **تم العثور عليك!** الصائد قُبض على {names} في **{location}**!"
+                )
+                if decoys_used:
+                    content += (
+                        f"\n🪆 منع مجسم التمويه الإمساك بـ "
+                        f"{', '.join(player.mention for player in decoys_used)}."
+                    )
+            elif decoys_used:
+                content = (
+                    f"🪆 **نجح التمويه!** استخدم {', '.join(player.mention for player in decoys_used)} "
+                    f"مجسم التمويه في **{location}** ونجا من التفتيش."
                 )
             else:
                 content = (
@@ -912,6 +948,11 @@ class HuntView(View):
                     f"💥 وصل الصائد {self.hunter.mention} إلى **{location}** "
                     f"وتم الإمساك بـ {caught_mentions}! "
                     f"المتبقي له: **{self.attempts_left}** محاولات."
+                )
+            elif decoys_used:
+                await self.on_hunter_event(
+                    f"🪆 وصل الصائد {self.hunter.mention} إلى **{location}**، "
+                    "لكن مجسم التمويه منع الإمساك بالمختبئ."
                 )
             else:
                 await self.on_hunter_event(
@@ -946,7 +987,7 @@ class HuntView(View):
         for button in self.search_buttons:
             button.disabled = self.attempts_left <= 0
         for button in self.radar_buttons:
-            button.disabled = self.radar_used
+            button.disabled = self.radar_uses_left <= 0
 
     def _make_radar_callback(
         self, location: str
@@ -966,21 +1007,28 @@ class HuntView(View):
                 )
                 return
 
-            if self.radar_used:
+            if self.radar_uses_left <= 0:
                 await interaction.response.send_message(
-                    "استخدمت قدرة الرادار بالفعل.",
+                    "استخدمت كل مرات الرادار المتاحة.",
                     ephemeral=True,
                 )
                 return
 
-            self.radar_used = True
+            self.radar_uses_left -= 1
             for radar_button in self.radar_buttons:
-                radar_button.disabled = True
+                radar_button.disabled = self.radar_uses_left <= 0
 
-            found = any(
-                player_location == location
-                for player_location in self.hiding_spots.values()
-            )
+            visible_players: list[discord.Member] = []
+            cloaked_players: list[discord.Member] = []
+            for player, player_location in self.hiding_spots.items():
+                if player_location != location:
+                    continue
+                if armed_abilities.get(player.id) == "cloak":
+                    armed_abilities.pop(player.id, None)
+                    cloaked_players.append(player)
+                else:
+                    visible_players.append(player)
+            found = bool(visible_players)
             if found:
                 result = (
                     f"📡 **الرادار التقط حركة!** يوجد مختبئ واحد أو أكثر "
@@ -991,6 +1039,14 @@ class HuntView(View):
                     f"📡 **الرادار:** لا يوجد أحد هنا في **{location}**.\n"
                     "تم استهلاك قدرة الرادار."
                 )
+            if cloaked_players:
+                result += (
+                    f"\n🫥 عباءة الإخفاء أخفت "
+                    f"{', '.join(player.mention for player in cloaked_players)} "
+                    "من هذه النبضة."
+                )
+            if self.radar_uses_left:
+                result += f"\nتبقت لك **{self.radar_uses_left}** استخدامات للرادار."
 
             await interaction.response.send_message(result, ephemeral=True)
             await disable_view_buttons_only(self, self.radar_buttons, self.message)
@@ -1383,14 +1439,46 @@ async def run_round(
     await asyncio.gather(*(view.wait() for view in hunt_views))
 
     remaining = set(hiding_spots) - caught_players
+    for survivor in remaining:
+        award_points(survivor.id, HIDER_SURVIVAL_POINTS)
+
     result_embed = discord.Embed(
         title=f"🏁 انتهت الجولة {round_number} | {map_name}",
         color=discord.Color.gold() if remaining else discord.Color.red(),
     )
     if remaining:
-        result_embed.description = "🏆 فاز المختبئون الناجون!"
+        winners = ", ".join(player.mention for player in remaining)
+        result_embed.description = f"🏆 **الفائزون: المختبئون الناجون**\n{winners}"
+        result_embed.add_field(
+            name="💰 مكافأة الفوز",
+            value=(
+                f"حصل كل مختبئ ناجٍ على **{HIDER_SURVIVAL_POINTS} نقطة**.\n"
+                f"الإجمالي الممنوح: **{len(remaining) * HIDER_SURVIVAL_POINTS} نقطة**."
+            ),
+            inline=False,
+        )
     else:
-        result_embed.description = "🎉 فاز الصائد! تم العثور على جميع المختبئين."
+        hunter_mentions = ", ".join(player.mention for player in hunters)
+        result_embed.description = (
+            f"🎉 **الفائزون: الصائدون**\n{hunter_mentions}\n"
+            "تم العثور على جميع المختبئين."
+        )
+        result_embed.add_field(
+            name="💰 مكافآت الإمساك",
+            value=(
+                f"يحصل الصائد على **{HUNTER_CATCH_POINTS} نقطة** عن كل مختبئ "
+                "يمسكه. تم احتساب النقاط أثناء الجولة."
+            ),
+            inline=False,
+        )
+    result_embed.add_field(
+        name="📊 نتيجة الجولة",
+        value=(
+            f"المختبئون الذين تم الإمساك بهم: **{len(caught_players)}**\n"
+            f"المختبئون الناجون: **{len(remaining)}**"
+        ),
+        inline=False,
+    )
     await ctx.send(embed=result_embed)
 
 
@@ -1482,6 +1570,9 @@ async def game_help(ctx: commands.Context[commands.Bot]) -> None:
         value=(
             "`!خرائط` — عرض كل الخرائط والأماكن والتلميحات.\n"
             "`!قدرات` — شرح الرادار والنقل والهروب وتعطل الطريق.\n"
+            "`!نقاطي` — عرض النقاط والأدوات المملوكة.\n"
+            "`!متجر` أو `!متحر` — شراء أدوات بالنقاط.\n"
+            "`!قدراتي` — تفعيل قدرة واحدة من الأدوات المملوكة.\n"
             "`!حالة` — عرض إعدادات السيرفر وحالة اللعبة."
         ),
         inline=False,
@@ -1554,7 +1645,105 @@ async def abilities_help(ctx: commands.Context[commands.Bot]) -> None:
         ),
         inline=False,
     )
+    embed.add_field(
+        name="🛍️ أدوات المتجر",
+        value=(
+            "للمختبئ: مجسم التمويه **250** نقطة، وعباءة الإخفاء **400** نقطة.\n"
+            "للصائد: رادار معزز **300** نقطة، ودرع الطريق **350** نقطة.\n"
+            "استخدم `!متجر` للشراء و`!قدراتي` لتفعيل أداة واحدة."
+        ),
+        inline=False,
+    )
     await ctx.send(embed=embed)
+
+
+@bot.command(name="نقاطي", aliases=["نقاط", "رصيدي"])
+@commands.guild_only()
+async def my_points(ctx: commands.Context[commands.Bot]) -> None:
+    """Show the invoking player's persistent points and inventory."""
+
+    if not isinstance(ctx.author, discord.Member):
+        return
+    stats = get_player_stats(ctx.author.id)
+    active_item = armed_abilities.get(ctx.author.id)
+    active_text = (
+        SHOP_ITEMS[active_item].name
+        if active_item in SHOP_ITEMS
+        else "لا توجد قدرة مفعلة"
+    )
+    embed = discord.Embed(
+        title=f"💰 نقاط {ctx.author.display_name}",
+        color=discord.Color.gold(),
+    )
+    embed.add_field(name="الرصيد", value=f"**{stats.points} نقطة**", inline=True)
+    embed.add_field(name="القدرة المفعلة", value=active_text, inline=True)
+    embed.add_field(
+        name="🎒 الأدوات المملوكة",
+        value=inventory_text(ctx.author.id),
+        inline=False,
+    )
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="متجر", aliases=["متحر"])
+@commands.guild_only()
+async def shop(ctx: commands.Context[commands.Bot]) -> None:
+    """Show the shop and let the invoking member purchase one item."""
+
+    if not isinstance(ctx.author, discord.Member):
+        return
+    stats = get_player_stats(ctx.author.id)
+    embed = discord.Embed(
+        title="🛍️ متجر صائد الظلال",
+        description=(
+            f"رصيدك الحالي: **{stats.points} نقطة**\n"
+            "اختر أداة من القائمة لشرائها. يمكنك شراء أكثر من نسخة، "
+            "لكن كل عملية شراء تخصم الرصيد فوراً."
+        ),
+        color=discord.Color.purple(),
+    )
+    for item in SHOP_ITEMS.values():
+        embed.add_field(
+            name=f"{item.name} — {item.cost} نقطة",
+            value=f"{role_label(item.role)}: {item.description}",
+            inline=False,
+        )
+    view = ShopView(ctx.author)
+    view.message = await ctx.send(embed=embed, view=view)
+
+
+@bot.command(name="قدراتي", aliases=["قدرتي", "أدواتي"])
+@commands.guild_only()
+async def my_abilities(ctx: commands.Context[commands.Bot]) -> None:
+    """Show owned tools and provide a one-choice activation menu."""
+
+    if not isinstance(ctx.author, discord.Member):
+        return
+    if not any(inventory_count(ctx.author.id, item_id) > 0 for item_id in SHOP_ITEMS):
+        await ctx.send(
+            "🎒 لا تملك أي أداة بعد. استخدم `!متجر` لشراء أدوات."
+        )
+        return
+
+    active_item = armed_abilities.get(ctx.author.id)
+    active_text = (
+        f"\n\n⚡ القدرة المفعلة حالياً: **{SHOP_ITEMS[active_item].name}**"
+        if active_item in SHOP_ITEMS
+        else ""
+    )
+    embed = discord.Embed(
+        title="✨ قدراتي",
+        description=(
+            f"{inventory_text(ctx.author.id)}\n\n"
+            "اختر **قدرة واحدة فقط** من القائمة أسفل الرسالة. "
+            "تُستهلك نسخة الأداة عند التفعيل، وتعمل تلقائياً في الجولة "
+            "المناسبة لدورك."
+            f"{active_text}"
+        ),
+        color=discord.Color.green(),
+    )
+    view = AbilityView(ctx.author)
+    view.message = await ctx.send(embed=embed, view=view)
 
 
 @bot.command(name="حالة", aliases=["وضع", "إعدادات_الحالة"])
