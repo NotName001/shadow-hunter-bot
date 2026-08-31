@@ -602,6 +602,12 @@ class SettingsView(View):
                 emoji="👹",
             ),
             discord.SelectOption(
+                label="حظر/تفعيل المتجر والنقاط",
+                value="store_points",
+                description="تبديل السماح بفتح المتجر وعرض النقاط",
+                emoji="🛍️",
+            ),
+            discord.SelectOption(
                 label="إعادة الإعدادات الافتراضية",
                 value="reset",
                 description="إرجاع إعدادات هذا السيرفر للوضع الافتراضي",
@@ -866,6 +872,10 @@ class SettingsView(View):
                     f"رقم من 1 إلى {maximum}",
                 )
             )
+            return
+
+        if action == "store_points":
+            await self._toggle_store_points(interaction)
             return
 
         settings = GuildSettings()
@@ -1954,6 +1964,20 @@ async def run_game(
 async def on_ready() -> None:
     if bot.user is not None:
         logger.info("Logged in as %s (%s)", bot.user, bot.user.id)
+
+
+@bot.event
+async def on_command_error(
+    ctx: commands.Context[commands.Bot],
+    error: commands.CommandError,
+) -> None:
+    if isinstance(error, commands.CommandNotFound):
+        await ctx.send(
+            "❌ الأمر غير معروف. استخدم `!منيو` أو `!قائمة` لفتح القائمة، "
+            "أو `!صائد` لبدء اللعبة."
+        )
+        return
+    logger.error("Command error in %s", ctx.command, exc_info=error)
 
 
 def settings_text(guild: discord.Guild, settings: GuildSettings) -> str:
