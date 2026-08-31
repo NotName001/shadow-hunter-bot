@@ -53,25 +53,25 @@ class ShopItem:
 SHOP_ITEMS: Final[dict[str, ShopItem]] = {
     "decoy": ShopItem(
         name="مجسم تمويه",
-        cost=250,
+        cost=2250,
         role="hider",
         description="ينقذك من أول تفتيش مباشر ناجح لمكانك في الجولة.",
     ),
     "cloak": ShopItem(
         name="عباءة الإخفاء",
-        cost=400,
+        cost=2400,
         role="hider",
         description="تخفيك من أول استخدام للرادار في موقعك خلال الجولة.",
     ),
     "reinforced_radar": ShopItem(
         name="رادار معزز",
-        cost=300,
+        cost=2300,
         role="hunter",
         description="يمنح الصائد استخداماً إضافياً للرادار في الجولة.",
     ),
     "path_shield": ShopItem(
         name="درع الطريق",
-        cost=350,
+        cost=2350,
         role="hunter",
         description="يلغي أول تعطل طريق يتعرض له الصائد في الجولة.",
     ),
@@ -2759,8 +2759,8 @@ async def abilities_help(ctx: commands.Context[commands.Bot]) -> None:
     embed.add_field(
         name="🛍️ أدوات المتجر",
         value=(
-            "للمختبئ: مجسم التمويه **250** نقطة، وعباءة الإخفاء **400** نقطة.\n"
-            "للصائد: رادار معزز **300** نقطة، ودرع الطريق **350** نقطة.\n"
+            "للمختبئ: مجسم التمويه **2250** نقطة، وعباءة الإخفاء **2400** نقطة.\n"
+            "للصائد: رادار معزز **2300** نقطة، ودرع الطريق **2350** نقطة.\n"
             "افتح قسم القدرات والمتجر والنقاط من خلال `!منيو`."
         ),
         inline=False,
