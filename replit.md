@@ -34,8 +34,9 @@
 - Player points and purchased tools are persisted in a local JSON file, so the reward wallet survives bot restarts without adding database setup.
 - All user-facing actions are exposed through the `!منيو` select-menu hub, grouped into administration, tools/points, and game information. The old text commands are intentionally not registered; `!صائد` is retained as the direct game-start shortcut.
 - `DISCORD_BOT_TOKEN` is read at startup from Replit Secrets; `DISCORD_TOKEN` remains a legacy fallback for compatibility.
-- Role instructions use Discord ephemeral responses in the same channel; the bot does not send game instructions by DM.
+- Role instructions and location confirmations use Discord ephemeral responses in the same channel; public game boards show location names and buttons without revealing any player's selected location, and the bot does not send game instructions by DM.
 - Server settings are held in memory per guild. Managers can assign a start role, change the player cap, configure 1–5 hunters, toggle random spot assignment for hiders who miss the hiding deadline, and block or allow the store and points section through the administration section of `!منيو`.
+- Each hunt result opens an 8-second public relocation board for surviving hiders; their new location is confirmed privately, then the public hunter location board stays available for the next attempt.
 
 ## Product
 
