@@ -108,6 +108,7 @@ class GuildSettings:
     max_players: int = MAX_PLAYERS
     hunter_count: int = 1
     start_role_id: int | None = None
+    auto_assign_random_spot: bool = True
 
 
 intents = discord.Intents.default()
@@ -612,6 +613,14 @@ class SettingsView(View):
         )
         select.callback = self._handle_selection
         self.add_item(select)
+        self.random_assignment_button = Button(
+            label=self.random_assignment_button_label(),
+            style=self.random_assignment_button_style(),
+            emoji="🎲",
+            custom_id="settings:random-assignment",
+        )
+        self.random_assignment_button.callback = self._toggle_random_assignment
+        self.add_item(self.random_assignment_button)
 
     def is_authorized(self, interaction: discord.Interaction) -> bool:
         return (
@@ -623,6 +632,51 @@ class SettingsView(View):
 
     def game_is_active(self) -> bool:
         return self.guild_id in active_guilds
+
+    def random_assignment_button_label(self) -> str:
+        settings = get_guild_settings(self.guild_id)
+        return (
+            "تعطيل اختيار المكان العشوائي"
+            if settings.auto_assign_random_spot
+            else "تفعيل اختيار المكان العشوائي"
+        )
+
+    def random_assignment_button_style(self) -> discord.ButtonStyle:
+        settings = get_guild_settings(self.guild_id)
+        return (
+            discord.ButtonStyle.success
+            if settings.auto_assign_random_spot
+            else discord.ButtonStyle.secondary
+        )
+
+    async def _toggle_random_assignment(
+        self,
+        interaction: discord.Interaction,
+    ) -> None:
+        if not self.is_authorized(interaction):
+            await interaction.response.send_message(
+                "هذه النافذة مخصصة لمدير السيرفر الذي فتح الإعدادات.",
+                ephemeral=True,
+            )
+            return
+        if self.game_is_active():
+            await interaction.response.send_message(
+                "⚠️ لا يمكن تغيير الإعدادات أثناء وجود لعبة جارية.",
+                ephemeral=True,
+            )
+            return
+
+        settings = get_guild_settings(self.guild_id)
+        settings.auto_assign_random_spot = not settings.auto_assign_random_spot
+        self.random_assignment_button.label = self.random_assignment_button_label()
+        self.random_assignment_button.style = self.random_assignment_button_style()
+        state_text = (
+            "مفعّل: سيحصل كل مختبئ لم يختر مكاناً على مكان عشوائي."
+            if settings.auto_assign_random_spot
+            else "معطّل: من لا يختار مكاناً لن يُعيَّن له مكان تلقائياً."
+        )
+        await interaction.response.edit_message(view=self)
+        await interaction.followup.send(f"✅ {state_text}", ephemeral=True)
 
     async def apply_number(
         self,
@@ -761,6 +815,8 @@ class SettingsView(View):
 
         settings = GuildSettings()
         guild_settings[self.guild_id] = settings
+        self.random_assignment_button.label = self.random_assignment_button_label()
+        self.random_assignment_button.style = self.random_assignment_button_style()
         await interaction.response.send_message(
             "✅ تمت إعادة إعدادات السيرفر للوضع الافتراضي.",
             ephemeral=True,
@@ -1478,6 +1534,7 @@ class JoinView(View):
             self.ctx,
             self.players,
             self.settings.hunter_count,
+            self.settings.auto_assign_random_spot,
             self.on_round_finished,
         )
 
@@ -1486,6 +1543,7 @@ async def run_round(
     ctx: commands.Context[commands.Bot],
     players: list[discord.Member],
     hunter_count: int,
+    auto_assign_random_spot: bool,
     round_number: int,
     map_name: str,
     locations: dict[str, str],
@@ -1595,12 +1653,13 @@ async def run_round(
     randomly_assigned_players: list[discord.Member] = []
     available_locations = tuple(locations)
 
-    for player in hiders:
-        if player in hiding_spots:
-            continue
-
-        hiding_spots[player] = random.choice(available_locations)
-        randomly_assigned_players.append(player)
+    unassigned_players = [
+        player for player in hiders if player not in hiding_spots
+    ]
+    if auto_assign_random_spot:
+        for player in unassigned_players:
+            hiding_spots[player] = random.choice(available_locations)
+            randomly_assigned_players.append(player)
 
     if randomly_assigned_players:
         await ctx.send(
@@ -1609,6 +1668,20 @@ async def run_round(
             + ", ".join(player.mention for player in randomly_assigned_players)
             + "."
         )
+    elif unassigned_players:
+        await ctx.send(
+            "ℹ️ انتهى وقت الاختباء. لم يتم تعيين مكان تلقائي لمن لم يختار "
+            "مكاناً، لذلك لن يشاركوا في مرحلة الصيد هذه الجولة: "
+            + ", ".join(player.mention for player in unassigned_players)
+            + "."
+        )
+
+    if not hiding_spots:
+        await ctx.send(
+            "⏭️ لا يوجد مختبئ اختار مكاناً في هذه الجولة، لذلك تم تجاوز "
+            "مرحلة الصيد."
+        )
+        return
 
     used_locations = list(set(hiding_spots.values()))
     clue_location = random.choice(used_locations)
@@ -1788,6 +1861,7 @@ async def run_game(
     ctx: commands.Context[commands.Bot],
     players: list[discord.Member],
     hunter_count: int,
+    auto_assign_random_spot: bool,
     on_game_finished: Callable[[], Awaitable[None]],
 ) -> None:
     """Run two rounds using the two maps in a random order."""
@@ -1799,6 +1873,7 @@ async def run_game(
                 ctx,
                 players,
                 hunter_count,
+                auto_assign_random_spot,
                 round_number,
                 map_name,
                 locations,
@@ -1830,7 +1905,9 @@ def settings_text(guild: discord.Guild, settings: GuildSettings) -> str:
     return (
         f"• الحد الأقصى للاعبين: **{settings.max_players}**\n"
         f"• عدد الصيادين في كل جولة: **{settings.hunter_count}**\n"
-        f"• المسموح له ببدء اللعبة: **{role_text}**"
+        f"• المسموح له ببدء اللعبة: **{role_text}**\n"
+        "• تعيين مكان عشوائي لمن لم يختر: **"
+        f"{'مفعّل' if settings.auto_assign_random_spot else 'معطّل'}**"
     )
 
 
