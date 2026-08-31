@@ -1002,6 +1002,9 @@ class PrivateAccessView(View):
         on_public_location: (
             Callable[[discord.Interaction, str], Awaitable[None]] | None
         ) = None,
+        on_public_radar: (
+            Callable[[discord.Interaction, str], Awaitable[None]] | None
+        ) = None,
         location_phase: str = "locations",
     ) -> None:
         super().__init__(timeout=timeout)
@@ -1010,7 +1013,10 @@ class PrivateAccessView(View):
         self.on_revealed = on_revealed
         self.message: discord.Message | None = None
         self.revealed_player_ids: set[int] = set()
+        self.private_views: dict[int, View] = {}
+        self.private_embeds: dict[int, discord.Embed] = {}
         self.on_public_location = on_public_location
+        self.on_public_radar = on_public_radar
         for location in locations:
             location_button = Button(
                 label=f"📍 {location}",
@@ -1019,9 +1025,18 @@ class PrivateAccessView(View):
             )
             location_button.callback = self._make_public_location_callback(location)
             self.add_item(location_button)
+        if on_public_radar is not None:
+            for location in locations:
+                radar_button = Button(
+                    label=f"📡 {location}",
+                    style=discord.ButtonStyle.primary,
+                    custom_id=f"public:{location_phase}:radar:{location}",
+                )
+                radar_button.callback = self._make_public_radar_callback(location)
+                self.add_item(radar_button)
 
     @discord.ui.button(
-        label="إظهار التعليمات الخاصة",
+        label="فتح لوحة الدور والقدرات",
         style=discord.ButtonStyle.primary,
         custom_id="shadow-hunter:private-access",
     )
@@ -1039,32 +1054,38 @@ class PrivateAccessView(View):
 
         if interaction.user.id not in self.allowed_player_ids:
             await interaction.response.send_message(
-                "هذه التعليمات ليست مخصصة لك.",
+                "هذه اللوحة ليست مخصصة لك.",
                 ephemeral=True,
             )
             return
 
-        if interaction.user.id in self.revealed_player_ids:
-            await interaction.response.send_message(
-                "لقد أظهرت تعليماتك الخاصة بالفعل.",
-                ephemeral=True,
-            )
-            return
-
-        embed, private_view = self.build_private_view(interaction.user)
-        self.revealed_player_ids.add(interaction.user.id)
+        private_view = self.private_views.get(interaction.user.id)
+        private_embed = self.private_embeds.get(interaction.user.id)
+        is_first_reveal = private_view is None or private_embed is None
+        if is_first_reveal:
+            private_embed, private_view = self.build_private_view(interaction.user)
+            self.private_views[interaction.user.id] = private_view
+            self.private_embeds[interaction.user.id] = private_embed
+            self.revealed_player_ids.add(interaction.user.id)
         await interaction.response.send_message(
-            embed=embed,
+            embed=private_embed,
             view=private_view,
             ephemeral=True,
         )
         private_view.message = await interaction.original_response()
-        await self.on_revealed(interaction, interaction.user, private_view)
+        if is_first_reveal:
+            await self.on_revealed(interaction, interaction.user, private_view)
 
     def _make_public_location_callback(
         self, location: str
     ) -> Callable[[discord.Interaction], Awaitable[None]]:
         async def callback(interaction: discord.Interaction) -> None:
+            if interaction.user.id not in self.allowed_player_ids:
+                await interaction.response.send_message(
+                    "هذه الأزرار مخصصة للمشاركين في هذه المرحلة.",
+                    ephemeral=True,
+                )
+                return
             if self.on_public_location is None:
                 await interaction.response.send_message(
                     "اختيار الأماكن غير متاح حالياً.",
@@ -1074,6 +1095,41 @@ class PrivateAccessView(View):
             await self.on_public_location(interaction, location)
 
         return callback
+
+    def _make_public_radar_callback(
+        self, location: str
+    ) -> Callable[[discord.Interaction], Awaitable[None]]:
+        async def callback(interaction: discord.Interaction) -> None:
+            if interaction.user.id not in self.allowed_player_ids:
+                await interaction.response.send_message(
+                    "أزرار الرادار مخصصة للصيادين فقط.",
+                    ephemeral=True,
+                )
+                return
+            if self.on_public_radar is None:
+                await interaction.response.send_message(
+                    "الرادار غير متاح حالياً.",
+                    ephemeral=True,
+                )
+                return
+            await self.on_public_radar(interaction, location)
+
+        return callback
+
+    async def disable_reveal_button(self) -> None:
+        """Close role-reveal without hiding the public location controls."""
+
+        for item in self.children:
+            if (
+                isinstance(item, Button)
+                and item.custom_id == "shadow-hunter:private-access"
+            ):
+                item.disabled = True
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except (discord.NotFound, discord.HTTPException):
+                logger.debug("Could not disable the role reveal button", exc_info=True)
 
     async def on_timeout(self) -> None:
         await disable_view(self, self.message)
@@ -1232,6 +1288,7 @@ class HuntView(View):
         self.radar_buttons: list[Button[View]] = []
         self.search_buttons: list[Button[View]] = []
         self.public_search_interactions: set[int] = set()
+        self.public_radar_interactions: set[int] = set()
         self.is_traveling = False
         self.is_repositioning = False
         self.message: discord.Message | None = None
@@ -1269,6 +1326,19 @@ class HuntView(View):
             await self._make_callback(location)(interaction)
         finally:
             self.public_search_interactions.discard(interaction.id)
+
+    async def handle_public_radar(
+        self,
+        interaction: discord.Interaction,
+        location: str,
+    ) -> None:
+        """Run the radar action from the public location board."""
+
+        self.public_radar_interactions.add(interaction.id)
+        try:
+            await self._make_radar_callback(location)(interaction)
+        finally:
+            self.public_radar_interactions.discard(interaction.id)
 
     def _make_callback(
         self, location: str
@@ -2216,10 +2286,20 @@ async def run_round(
         view: View,
     ) -> None:
         if isinstance(view, HuntView):
+            previous_view = hunt_views_by_player.get(view.hunter.id)
+            if previous_view is not None and previous_view is not view:
+                view.attempts_left = previous_view.attempts_left
+                view.radar_uses_left = previous_view.radar_uses_left
+                view.path_shield_active = previous_view.path_shield_active
+                previous_view.stop()
+                hunt_views[:] = [
+                    existing for existing in hunt_views if existing is not previous_view
+                ]
             hunt_views.append(view)
             hunt_views_by_player[view.hunter.id] = view
             if len(hunt_views) == len(hunters):
                 hunt_opened.set()
+                await hunt_access.disable_reveal_button()
                 await ctx.send(
                     "🔎 دخل الصيادون مرحلة الصيد. "
                     "أزرار الأماكن ظاهرة للجميع، لكن الصيادين فقط يستطيعون استخدامها."
@@ -2232,11 +2312,24 @@ async def run_round(
         hunt_view = hunt_views_by_player.get(interaction.user.id)
         if hunt_view is None:
             await interaction.response.send_message(
-                "اضغط أولاً على **إظهار التعليمات الخاصة** لفتح لوحة الصائد.",
+                "اضغط أولاً على **فتح لوحة الدور والقدرات** لفتح لوحة الصائد.",
                 ephemeral=True,
             )
             return
         await hunt_view.handle_public_search(interaction, location)
+
+    async def select_public_hunter_radar(
+        interaction: discord.Interaction,
+        location: str,
+    ) -> None:
+        hunt_view = hunt_views_by_player.get(interaction.user.id)
+        if hunt_view is None:
+            await interaction.response.send_message(
+                "اضغط أولاً على **فتح لوحة الدور والقدرات** لفتح لوحة الصائد.",
+                ephemeral=True,
+            )
+            return
+        await hunt_view.handle_public_radar(interaction, location)
 
     hunt_access = PrivateAccessView(
         allowed_players=hunters,
@@ -2247,7 +2340,8 @@ async def run_round(
                     f"🕯️ **التلميح:** *\"{clue}\"*\n\n"
                     f"لديك **{HUNT_ATTEMPTS} محاولتين** للتفتيش، "
                     "وقدرة رادار واحدة.\n"
-                    "أزرار التفتيش ظاهرة للجميع، لكن استخدامها للصائد فقط."
+                    "أزرار التفتيش والرادار ظاهرة للجميع، لكن استخدامها للصائد فقط.\n"
+                    "إذا أغلقت هذه الرسالة، اضغط زر فتح اللوحة مرة أخرى."
                 ),
                 color=discord.Color.red(),
             ),
@@ -2266,6 +2360,7 @@ async def run_round(
         timeout=HUNT_SECONDS,
         locations=tuple(locations),
         on_public_location=select_public_hunter_location,
+        on_public_radar=select_public_hunter_radar,
         location_phase=f"hunt:{round_number}",
     )
     hunt_access.message = await ctx.send(
@@ -2293,15 +2388,16 @@ async def run_round(
         await asyncio.wait_for(hunt_opened.wait(), timeout=HUNT_SECONDS)
     except asyncio.TimeoutError:
         pass
-    finally:
-        hunt_access.stop()
-        await disable_view(hunt_access, hunt_access.message)
 
     if not hunt_views:
+        hunt_access.stop()
+        await disable_view(hunt_access, hunt_access.message)
         await ctx.send("⏰ انتهى وقت الصائد قبل إظهار لوحة الصيد.")
         return
 
     await asyncio.gather(*(view.wait() for view in hunt_views))
+    hunt_access.stop()
+    await disable_view(hunt_access, hunt_access.message)
 
     remaining = set(hiding_spots) - caught_players
     for survivor in remaining:
