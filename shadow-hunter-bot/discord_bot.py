@@ -1587,6 +1587,7 @@ class JoinView(View):
         self.seconds_left = JOIN_SECONDS
         self.status_text: str | None = None
         self.capacity_notice: str | None = None
+        self.countdown_task: asyncio.Task[None] | None = None
 
     def expand_registration_if_full(self) -> str | None:
         """Increase capacity only for this registration when it fills up."""
@@ -1668,7 +1669,7 @@ class JoinView(View):
         )
 
     def start_countdown(self) -> None:
-        asyncio.create_task(self._countdown_loop())
+        self.countdown_task = asyncio.create_task(self._countdown_loop())
 
     async def _countdown_loop(self) -> None:
         try:
@@ -1684,8 +1685,39 @@ class JoinView(View):
                 except (discord.NotFound, discord.HTTPException):
                     logger.debug("Could not update the join countdown", exc_info=True)
                     return
+            await self.finish_registration()
         except asyncio.CancelledError:
             return
+
+    async def finish_registration(self) -> None:
+        """Start the game once, whether the Discord timeout or countdown fires."""
+
+        if self.cancelled or self.round_started:
+            return
+
+        self.round_started = True
+        self.seconds_left = 0
+        self.stop()
+        await disable_view(self, self.message)
+        self.status_text = "⏰ انتهى وقت التسجيل، بدأت اللعبة."
+        if self.message is not None:
+            try:
+                await self.message.edit(embed=self.build_embed(), view=self)
+            except (discord.NotFound, discord.HTTPException):
+                logger.debug("Could not update the expired join message", exc_info=True)
+
+        if len(self.players) < MIN_PLAYERS:
+            await self.ctx.send("❌ تم إلغاء اللعبة، يجب توفر لاعبين اثنين على الأقل.")
+            await self.on_round_finished()
+            return
+
+        await run_game(
+            self.ctx,
+            self.players,
+            self.registration_hunter_count,
+            self.settings.auto_assign_random_spot,
+            self.on_round_finished,
+        )
 
     @discord.ui.button(
         label="انضمام للعبة 👥",
@@ -1700,6 +1732,13 @@ class JoinView(View):
         if not isinstance(interaction.user, discord.Member):
             await interaction.response.send_message(
                 "هذه اللعبة متاحة داخل السيرفر فقط.",
+                ephemeral=True,
+            )
+            return
+
+        if self.round_started or self.cancelled:
+            await interaction.response.send_message(
+                "انتهى وقت التسجيل ولا يمكن الانضمام الآن.",
                 ephemeral=True,
             )
             return
@@ -1822,6 +1861,8 @@ class JoinView(View):
         self.round_started = True
         self.status_text = "⛔ تم إيقاف اللعبة بواسطة عضو مخوّل."
         self.stop()
+        if self.countdown_task is not None and not self.countdown_task.done():
+            self.countdown_task.cancel()
         for item in self.children:
             if isinstance(item, Button):
                 item.disabled = True
@@ -1835,34 +1876,7 @@ class JoinView(View):
             await self.on_round_finished()
 
     async def on_timeout(self) -> None:
-        if self.cancelled:
-            return
-
-        await disable_view(self, self.message)
-
-        if self.round_started:
-            return
-        self.round_started = True
-        self.seconds_left = 0
-        self.status_text = "⏰ انتهى وقت التسجيل."
-        if self.message is not None:
-            try:
-                await self.message.edit(embed=self.build_embed(), view=self)
-            except (discord.NotFound, discord.HTTPException):
-                logger.debug("Could not update the expired join message", exc_info=True)
-
-        if len(self.players) < MIN_PLAYERS:
-            await self.ctx.send("❌ تم إلغاء اللعبة، يجب توفر لاعبين اثنين على الأقل.")
-            await self.on_round_finished()
-            return
-
-        await run_game(
-            self.ctx,
-            self.players,
-            self.registration_hunter_count,
-            self.settings.auto_assign_random_spot,
-            self.on_round_finished,
-        )
+        await self.finish_registration()
 
 
 async def run_round(
