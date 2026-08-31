@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import discord
 from discord.ext import commands
-from discord.ui import Button, Select, View
+from discord.ui import Button, Modal, RoleSelect, Select, TextInput, View
 
 
 logging.basicConfig(
@@ -470,6 +470,301 @@ class AbilityView(View):
         )
         await disable_view(self, self.message)
         self.stop()
+
+    async def on_timeout(self) -> None:
+        await disable_view(self, self.message)
+
+
+class SettingsNumberModal(Modal):
+    """Modal used by the settings menu for numeric configuration values."""
+
+    def __init__(
+        self,
+        settings_view: "SettingsView",
+        setting_name: str,
+        title: str,
+        label: str,
+        placeholder: str,
+    ) -> None:
+        super().__init__(title=title, timeout=180)
+        self.settings_view = settings_view
+        self.setting_name = setting_name
+        self.value_input = TextInput(
+            label=label,
+            placeholder=placeholder,
+            min_length=1,
+            max_length=2,
+            required=True,
+        )
+        self.add_item(self.value_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.settings_view.apply_number(
+            interaction,
+            self.setting_name,
+            str(self.value_input.value),
+        )
+
+
+class RoleSettingsView(View):
+    """Role picker opened from the main settings select menu."""
+
+    def __init__(self, settings_view: "SettingsView") -> None:
+        super().__init__(timeout=180)
+        self.settings_view = settings_view
+        self.message: discord.Message | None = None
+        role_select = RoleSelect(
+            placeholder="اختر الرتبة المسموح لها ببدء اللعبة",
+            min_values=1,
+            max_values=1,
+            custom_id="settings:role",
+        )
+        role_select.callback = self._select_role
+        self.add_item(role_select)
+
+    async def _select_role(self, interaction: discord.Interaction) -> None:
+        if not self.settings_view.is_authorized(interaction):
+            await interaction.response.send_message(
+                "هذه القائمة مخصصة لمدير السيرفر الذي فتح الإعدادات.",
+                ephemeral=True,
+            )
+            return
+
+        if self.settings_view.game_is_active():
+            await interaction.response.send_message(
+                "⚠️ لا يمكن تغيير الإعدادات أثناء وجود لعبة جارية.",
+                ephemeral=True,
+            )
+            return
+
+        role_select = self.children[0]
+        if not isinstance(role_select, RoleSelect) or not role_select.values:
+            await interaction.response.send_message(
+                "اختر رتبة من القائمة أولاً.",
+                ephemeral=True,
+            )
+            return
+
+        role = role_select.values[0]
+        settings = get_guild_settings(self.settings_view.guild_id)
+        settings.start_role_id = role.id
+        await interaction.response.send_message(
+            f"✅ تم تحديد {role.mention} كرتبة مسموح لها ببدء اللعبة.",
+            ephemeral=True,
+        )
+        await disable_view(self, self.message)
+        self.stop()
+
+    async def on_timeout(self) -> None:
+        await disable_view(self, self.message)
+
+
+class SettingsView(View):
+    """Single administrative select menu for all server game settings."""
+
+    def __init__(self, admin: discord.Member) -> None:
+        super().__init__(timeout=300)
+        self.admin = admin
+        self.guild_id = admin.guild.id
+        self.message: discord.Message | None = None
+        options = [
+            discord.SelectOption(
+                label="عرض الإعدادات الحالية",
+                value="show",
+                description="عرض إعدادات اللعبة الحالية",
+                emoji="📋",
+            ),
+            discord.SelectOption(
+                label="تعيين رتبة بدء اللعبة",
+                value="role_set",
+                description="اختر الرتبة المسموح لها ببدء اللعبة",
+                emoji="👑",
+            ),
+            discord.SelectOption(
+                label="إزالة رتبة بدء اللعبة",
+                value="role_remove",
+                description="السماح لأي عضو ببدء اللعبة",
+                emoji="🚫",
+            ),
+            discord.SelectOption(
+                label="تغيير الحد الأقصى للاعبين",
+                value="players",
+                description=f"من {MIN_PLAYERS} إلى {MAX_CONFIGURED_PLAYERS} لاعباً",
+                emoji="👥",
+            ),
+            discord.SelectOption(
+                label="تغيير عدد الصيادين",
+                value="hunters",
+                description=f"من 1 إلى {MAX_CONFIGURED_HUNTERS} صيادين",
+                emoji="👹",
+            ),
+            discord.SelectOption(
+                label="إعادة الإعدادات الافتراضية",
+                value="reset",
+                description="إرجاع إعدادات هذا السيرفر للوضع الافتراضي",
+                emoji="🔄",
+            ),
+        ]
+        select = Select(
+            placeholder="اختر أمراً إدارياً من هنا",
+            options=options,
+            custom_id="settings:main",
+        )
+        select.callback = self._handle_selection
+        self.add_item(select)
+
+    def is_authorized(self, interaction: discord.Interaction) -> bool:
+        return (
+            interaction.guild_id == self.guild_id
+            and interaction.user.id == self.admin.id
+            and isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.manage_guild
+        )
+
+    def game_is_active(self) -> bool:
+        return self.guild_id in active_guilds
+
+    async def apply_number(
+        self,
+        interaction: discord.Interaction,
+        setting_name: str,
+        raw_value: str,
+    ) -> None:
+        if not self.is_authorized(interaction):
+            await interaction.response.send_message(
+                "هذه النافذة مخصصة لمدير السيرفر الذي فتح الإعدادات.",
+                ephemeral=True,
+            )
+            return
+        if self.game_is_active():
+            await interaction.response.send_message(
+                "⚠️ لا يمكن تغيير الإعدادات أثناء وجود لعبة جارية.",
+                ephemeral=True,
+            )
+            return
+
+        try:
+            value = int(raw_value.strip())
+        except ValueError:
+            value = 0
+
+        settings = get_guild_settings(self.guild_id)
+        if setting_name == "players":
+            if not MIN_PLAYERS <= value <= MAX_CONFIGURED_PLAYERS:
+                await interaction.response.send_message(
+                    f"❌ عدد اللاعبين يجب أن يكون بين {MIN_PLAYERS} و"
+                    f"{MAX_CONFIGURED_PLAYERS}.",
+                    ephemeral=True,
+                )
+                return
+            settings.max_players = value
+            if settings.hunter_count >= value:
+                settings.hunter_count = max(1, value - 1)
+            await interaction.response.send_message(
+                f"✅ الحد الأقصى للاعبين أصبح **{value}**.",
+                ephemeral=True,
+            )
+            return
+
+        maximum = min(MAX_CONFIGURED_HUNTERS, settings.max_players - 1)
+        if not 1 <= value <= maximum:
+            await interaction.response.send_message(
+                f"❌ عدد الصيادين يجب أن يكون بين 1 و{maximum} "
+                "حسب إعداد اللاعبين.",
+                ephemeral=True,
+            )
+            return
+        settings.hunter_count = value
+        await interaction.response.send_message(
+            f"✅ سيشارك **{value}** صيادين في كل جولة.",
+            ephemeral=True,
+        )
+
+    async def _handle_selection(self, interaction: discord.Interaction) -> None:
+        if not self.is_authorized(interaction):
+            await interaction.response.send_message(
+                "هذه القائمة مخصصة لمدير السيرفر الذي فتح الإعدادات.",
+                ephemeral=True,
+            )
+            return
+
+        select = self.children[0]
+        if not isinstance(select, Select) or not select.values:
+            await interaction.response.send_message(
+                "اختر أمراً من القائمة أولاً.",
+                ephemeral=True,
+            )
+            return
+
+        action = select.values[0]
+        settings = get_guild_settings(self.guild_id)
+        if action == "show":
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    title="⚙️ إعدادات السيرفر الحالية",
+                    description=settings_text(interaction.guild, settings),
+                    color=discord.Color.blurple(),
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if self.game_is_active():
+            await interaction.response.send_message(
+                "⚠️ لا يمكن تغيير الإعدادات أثناء وجود لعبة جارية.",
+                ephemeral=True,
+            )
+            return
+
+        if action == "role_set":
+            role_view = RoleSettingsView(self)
+            await interaction.response.send_message(
+                "👑 اختر الرتبة المسموح لها باستخدام `!صائد`:",
+                view=role_view,
+                ephemeral=True,
+            )
+            role_view.message = await interaction.original_response()
+            return
+
+        if action == "role_remove":
+            settings.start_role_id = None
+            await interaction.response.send_message(
+                "✅ تم إلغاء شرط الرتبة، ويمكن لأي عضو بدء اللعبة.",
+                ephemeral=True,
+            )
+            return
+
+        if action == "players":
+            await interaction.response.send_modal(
+                SettingsNumberModal(
+                    self,
+                    "players",
+                    "تغيير عدد اللاعبين",
+                    "الحد الأقصى للاعبين",
+                    f"رقم من {MIN_PLAYERS} إلى {MAX_CONFIGURED_PLAYERS}",
+                )
+            )
+            return
+
+        if action == "hunters":
+            maximum = min(MAX_CONFIGURED_HUNTERS, settings.max_players - 1)
+            await interaction.response.send_modal(
+                SettingsNumberModal(
+                    self,
+                    "hunters",
+                    "تغيير عدد الصيادين",
+                    "عدد الصيادين",
+                    f"رقم من 1 إلى {maximum}",
+                )
+            )
+            return
+
+        settings = GuildSettings()
+        guild_settings[self.guild_id] = settings
+        await interaction.response.send_message(
+            "✅ تمت إعادة إعدادات السيرفر للوضع الافتراضي.",
+            ephemeral=True,
+        )
 
     async def on_timeout(self) -> None:
         await disable_view(self, self.message)
@@ -1777,19 +2072,21 @@ async def configure_game(
         return
 
     if action is None:
-        await ctx.send(
+        settings_view = SettingsView(ctx.author)
+        settings_view.message = await ctx.send(
             embed=discord.Embed(
-                title="⚙️ أوامر إعدادات صائد الظلال",
+                title="⚙️ لوحة إعدادات صائد الظلال",
                 description=(
-                    "`!إعدادات عرض` — عرض الإعدادات الحالية.\n"
-                    "`!إعدادات رتبة @الرتبة` — تحديد رتبة بدء اللعبة.\n"
-                    "`!إعدادات رتبة إزالة` — السماح لأي عضو ببدء اللعبة.\n"
-                    "`!إعدادات لاعبين 15` — تغيير الحد الأقصى من 2 إلى 25.\n"
-                    "`!إعدادات صيادين 2` — تحديد عدد الصيادين من 1 إلى 5.\n"
-                    "`!إعدادات إعادة` — إعادة إعدادات السيرفر للوضع الافتراضي."
+                    "اختر أمراً إدارياً من القائمة أسفل الرسالة.\n"
+                    "يمكن فقط لمن يملك صلاحية **إدارة السيرفر** استخدام هذه اللوحة."
                 ),
                 color=discord.Color.orange(),
-            )
+            ).add_field(
+                name="الإعدادات الحالية",
+                value=settings_text(ctx.guild, get_guild_settings(ctx.guild.id)),
+                inline=False,
+            ),
+            view=settings_view,
         )
         return
 

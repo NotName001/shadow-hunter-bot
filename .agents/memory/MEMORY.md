@@ -1,2 +1,3 @@
 - [Bot health monitoring](bot-health-monitoring.md) — keep a lightweight HTTP health endpoint for external uptime monitors; local shared ports may require a fallback.
 - [Game rewards and tools](game-rewards-and-tools.md) — points persist locally; one activated role-specific tool is consumed by its first applicable effect.
+- [Admin settings panel](admin-settings-panel.md) — use one protected select-menu entry point while retaining legacy text commands.
