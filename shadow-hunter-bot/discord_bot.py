@@ -119,7 +119,6 @@ active_guilds: set[int] = set()
 guild_settings: dict[int, GuildSettings] = {}
 player_stats: dict[int, PlayerStats] = {}
 armed_abilities: dict[int, str] = {}
-main_menu_messages: dict[tuple[int, int, int], discord.Message] = {}
 
 
 def load_player_stats() -> None:
@@ -627,24 +626,6 @@ class SettingsView(View):
         )
         select.callback = self._handle_selection
         self.add_item(select)
-        self.random_assignment_button = Button(
-            label=self.random_assignment_button_label(),
-            style=self.random_assignment_button_style(),
-            emoji="🎲",
-            custom_id="settings:random-assignment",
-            row=1,
-        )
-        self.random_assignment_button.callback = self._toggle_random_assignment
-        self.add_item(self.random_assignment_button)
-        self.store_points_button = Button(
-            label=self.store_points_button_label(),
-            style=self.store_points_button_style(),
-            emoji="🛍️",
-            custom_id="settings:store-points",
-            row=1,
-        )
-        self.store_points_button.callback = self._toggle_store_points
-        self.add_item(self.store_points_button)
 
     def is_authorized(self, interaction: discord.Interaction) -> bool:
         return (
@@ -656,38 +637,6 @@ class SettingsView(View):
 
     def game_is_active(self) -> bool:
         return self.guild_id in active_guilds
-
-    def random_assignment_button_label(self) -> str:
-        settings = get_guild_settings(self.guild_id)
-        return (
-            "تعطيل اختيار المكان العشوائي"
-            if settings.auto_assign_random_spot
-            else "تفعيل اختيار المكان العشوائي"
-        )
-
-    def random_assignment_button_style(self) -> discord.ButtonStyle:
-        settings = get_guild_settings(self.guild_id)
-        return (
-            discord.ButtonStyle.success
-            if settings.auto_assign_random_spot
-            else discord.ButtonStyle.secondary
-        )
-
-    def store_points_button_label(self) -> str:
-        settings = get_guild_settings(self.guild_id)
-        return (
-            "حظر المتجر والنقاط"
-            if settings.store_points_enabled
-            else "تفعيل المتجر والنقاط"
-        )
-
-    def store_points_button_style(self) -> discord.ButtonStyle:
-        settings = get_guild_settings(self.guild_id)
-        return (
-            discord.ButtonStyle.success
-            if settings.store_points_enabled
-            else discord.ButtonStyle.secondary
-        )
 
     async def _toggle_random_assignment(
         self,
@@ -708,15 +657,12 @@ class SettingsView(View):
 
         settings = get_guild_settings(self.guild_id)
         settings.auto_assign_random_spot = not settings.auto_assign_random_spot
-        self.random_assignment_button.label = self.random_assignment_button_label()
-        self.random_assignment_button.style = self.random_assignment_button_style()
         state_text = (
             "مفعّل: سيحصل كل مختبئ لم يختر مكاناً على مكان عشوائي."
             if settings.auto_assign_random_spot
             else "معطّل: من لا يختار مكاناً لن يُعيَّن له مكان تلقائياً."
         )
-        await interaction.response.edit_message(view=self)
-        await interaction.followup.send(f"✅ {state_text}", ephemeral=True)
+        await interaction.response.send_message(f"✅ {state_text}", ephemeral=True)
 
     async def _toggle_store_points(
         self,
@@ -737,15 +683,12 @@ class SettingsView(View):
 
         settings = get_guild_settings(self.guild_id)
         settings.store_points_enabled = not settings.store_points_enabled
-        self.store_points_button.label = self.store_points_button_label()
-        self.store_points_button.style = self.store_points_button_style()
         state_text = (
             "مفعّل: يمكن للاعبين فتح المتجر وعرض نقاطهم."
             if settings.store_points_enabled
             else "معطّل: تم حظر المتجر والنقاط من قائمة اللاعبين."
         )
-        await interaction.response.edit_message(view=self)
-        await interaction.followup.send(f"✅ {state_text}", ephemeral=True)
+        await interaction.response.send_message(f"✅ {state_text}", ephemeral=True)
 
     async def apply_number(
         self,
@@ -892,10 +835,6 @@ class SettingsView(View):
 
         settings = GuildSettings()
         guild_settings[self.guild_id] = settings
-        self.random_assignment_button.label = self.random_assignment_button_label()
-        self.random_assignment_button.style = self.random_assignment_button_style()
-        self.store_points_button.label = self.store_points_button_label()
-        self.store_points_button.style = self.store_points_button_style()
         await interaction.response.send_message(
             "✅ تمت إعادة إعدادات السيرفر للوضع الافتراضي.",
             ephemeral=True,
@@ -2335,28 +2274,11 @@ async def main_menu(ctx: commands.Context[commands.Bot]) -> None:
 
     if not isinstance(ctx.author, discord.Member):
         return
-    menu_key = (ctx.guild.id, ctx.channel.id, ctx.author.id)
-    previous_message = main_menu_messages.get(menu_key)
-    if previous_message is not None:
-        view = MainMenuView(ctx.author)
-        try:
-            updated_message = await previous_message.edit(
-                embed=build_main_menu_embed(),
-                view=view,
-            )
-        except (discord.NotFound, discord.HTTPException):
-            main_menu_messages.pop(menu_key, None)
-        else:
-            view.message = updated_message
-            main_menu_messages[menu_key] = updated_message
-            return
-
     view = MainMenuView(ctx.author)
     view.message = await ctx.send(
         embed=build_main_menu_embed(),
         view=view,
     )
-    main_menu_messages[menu_key] = view.message
 
 
 async def game_help(ctx: commands.Context[commands.Bot]) -> None:
