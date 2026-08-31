@@ -1457,6 +1457,9 @@ class JoinView(View):
         self.on_round_finished = on_round_finished
         self.settings = settings
         self.round_started = False
+        self.cancelled = False
+        self.seconds_left = JOIN_SECONDS
+        self.status_text: str | None = None
 
     def build_embed(self) -> discord.Embed:
         participants = (
@@ -1468,8 +1471,9 @@ class JoinView(View):
         )
         embed = discord.Embed(
             title="🎮 صائد الظلال",
-            description=(
-                f"اضغط على زر الانضمام خلال **{JOIN_SECONDS} ثانية**.\n"
+            description=self.status_text
+            or (
+                f"اضغط على زر الانضمام خلال **{self.seconds_left} ثانية**.\n"
                 "بعدها سيختبئ اللاعبون في أماكن سرية، ويحاول الصائد العثور عليهم."
             ),
             color=discord.Color.dark_purple(),
@@ -1492,6 +1496,33 @@ class JoinView(View):
         )
         embed.set_footer(text="لا تشارك مكان اختبائك مع أي لاعب آخر.")
         return embed
+
+    def can_stop_game(self, member: discord.Member) -> bool:
+        if self.settings.start_role_id is None:
+            return member.id == self.ctx.author.id
+        return any(
+            role.id == self.settings.start_role_id for role in member.roles
+        )
+
+    def start_countdown(self) -> None:
+        asyncio.create_task(self._countdown_loop())
+
+    async def _countdown_loop(self) -> None:
+        try:
+            for seconds_left in range(JOIN_SECONDS - 1, -1, -1):
+                await asyncio.sleep(1)
+                if self.round_started or self.cancelled:
+                    return
+                self.seconds_left = seconds_left
+                if self.message is None:
+                    continue
+                try:
+                    await self.message.edit(embed=self.build_embed(), view=self)
+                except (discord.NotFound, discord.HTTPException):
+                    logger.debug("Could not update the join countdown", exc_info=True)
+                    return
+        except asyncio.CancelledError:
+            return
 
     @discord.ui.button(
         label="انضمام للعبة 👥",
@@ -1536,12 +1567,70 @@ class JoinView(View):
             except (discord.NotFound, discord.HTTPException):
                 logger.debug("Could not update the participant embed", exc_info=True)
 
+    @discord.ui.button(
+        label="إيقاف اللعبة ⛔",
+        style=discord.ButtonStyle.danger,
+        custom_id="join:stop",
+    )
+    async def stop_game(
+        self,
+        interaction: discord.Interaction,
+        button: Button[View],
+    ) -> None:
+        if not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message(
+                "هذا الخيار متاح داخل السيرفر فقط.",
+                ephemeral=True,
+            )
+            return
+
+        if not self.can_stop_game(interaction.user):
+            if self.settings.start_role_id is None:
+                message = "فقط العضو الذي بدأ اللعبة يستطيع إيقافها."
+            else:
+                message = "فقط من يملك رتبة بدء اللعبة يستطيع إيقافها."
+            await interaction.response.send_message(message, ephemeral=True)
+            return
+
+        if self.round_started or self.cancelled:
+            await interaction.response.send_message(
+                "انتهى تسجيل هذه اللعبة بالفعل.",
+                ephemeral=True,
+            )
+            return
+
+        self.cancelled = True
+        self.round_started = True
+        self.status_text = "⛔ تم إيقاف اللعبة بواسطة عضو مخوّل."
+        self.stop()
+        for item in self.children:
+            if isinstance(item, Button):
+                item.disabled = True
+
+        try:
+            await interaction.response.edit_message(
+                embed=self.build_embed(),
+                view=self,
+            )
+        finally:
+            await self.on_round_finished()
+
     async def on_timeout(self) -> None:
+        if self.cancelled:
+            return
+
         await disable_view(self, self.message)
 
         if self.round_started:
             return
         self.round_started = True
+        self.seconds_left = 0
+        self.status_text = "⏰ انتهى وقت التسجيل."
+        if self.message is not None:
+            try:
+                await self.message.edit(embed=self.build_embed(), view=self)
+            except (discord.NotFound, discord.HTTPException):
+                logger.debug("Could not update the expired join message", exc_info=True)
 
         if len(self.players) < MIN_PLAYERS:
             await self.ctx.send("❌ تم إلغاء اللعبة، يجب توفر لاعبين اثنين على الأقل.")
@@ -2540,6 +2629,7 @@ async def start_game(ctx: commands.Context[commands.Bot]) -> None:
             embed=join_view.build_embed(),
             view=join_view,
         )
+        join_view.start_countdown()
     except Exception:
         active_guilds.discard(ctx.guild.id)
         raise
