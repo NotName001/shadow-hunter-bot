@@ -5,3 +5,4 @@
 - [Registration timeout](registration-timeout.md) — the registration countdown starts the game directly; Discord View timeout remains only a guarded fallback.
 - [Hunt round windows](hunt-round-windows.md) — after hider relocation, send a fresh private search window without resetting hunter state.
 - [MM2 game](mm2-game.md) — keep the lightweight killer/sheriff/innocent game separate from Shadow Hunter and use ephemeral role panels.
+- [Game menu hierarchy](game-menu-hierarchy.md) — main menu order is Shadow Hunter, MM2 soon, then server/game settings; Shadow Hunter owns its tools and guide.

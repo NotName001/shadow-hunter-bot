@@ -566,7 +566,7 @@ class RoleSettingsView(View):
 
 
 class SettingsView(View):
-    """Single administrative select menu for all server game settings."""
+    """Administrative settings for the server and Shadow Hunter."""
 
     def __init__(self, admin: discord.Member) -> None:
         super().__init__(timeout=300)
@@ -605,9 +605,9 @@ class SettingsView(View):
                 emoji="👹",
             ),
             discord.SelectOption(
-                label="حظر/تفعيل المتجر والنقاط",
+                label="حظر/تفعيل متجر صائد الظلال",
                 value="store_points",
-                description="تبديل السماح بفتح المتجر وعرض النقاط",
+                description="تبديل متجر ونقاط لعبة صائد الظلال",
                 emoji="🛍️",
             ),
             discord.SelectOption(
@@ -2658,6 +2658,103 @@ class ToolsMenuView(View):
         await disable_view(self, self.message)
 
 
+class ShadowHunterMenuView(View):
+    """The user-facing section for all Shadow Hunter features."""
+
+    def __init__(self, player: discord.Member) -> None:
+        super().__init__(timeout=300)
+        self.player = player
+        self.message: discord.Message | None = None
+        options = [
+            discord.SelectOption(
+                label="بدء لعبة صائد الظلال",
+                value="start",
+                description="فتح تسجيل لعبة جديدة",
+                emoji="🎮",
+            ),
+            discord.SelectOption(
+                label="المتجر والنقاط والقدرات",
+                value="tools",
+                description="شراء الأدوات وعرض النقاط وتفعيل القدرات",
+                emoji="🛍️",
+            ),
+            discord.SelectOption(
+                label="شرح اللعبة والخرائط",
+                value="game_info",
+                description="قواعد صائد الظلال والأماكن وحالة اللعبة",
+                emoji="📚",
+            ),
+        ]
+        select = Select(
+            placeholder="اختر من قسم لعبة صائد الظلال",
+            options=options,
+            custom_id="menu:shadow-hunter",
+        )
+        select.callback = self._handle_selection
+        self.add_item(select)
+
+    async def _handle_selection(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != self.player.id:
+            await interaction.response.send_message(
+                "هذه القائمة ليست مخصصة لك.",
+                ephemeral=True,
+            )
+            return
+
+        select = self.children[0]
+        if not isinstance(select, Select) or not select.values:
+            await interaction.response.send_message(
+                "اختر خياراً من القائمة أولاً.",
+                ephemeral=True,
+            )
+            return
+
+        action = select.values[0]
+        if action == "tools":
+            tools_view = ToolsMenuView(self.player)
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    title="🛍️ صائد الظلال — المتجر والقدرات",
+                    description=(
+                        "اختر المتجر أو النقاط أو قدراتك من القائمة. "
+                        "هذه الخيارات تخص لعبة صائد الظلال."
+                    ),
+                    color=discord.Color.purple(),
+                ),
+                view=tools_view,
+                ephemeral=True,
+            )
+            tools_view.message = await interaction.original_response()
+            return
+
+        if action == "game_info":
+            info_view = GameInfoMenuView(self.player)
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    title="📚 صائد الظلال — الشرح والخرائط",
+                    description=(
+                        "اختر شرح اللعبة أو الخرائط والأماكن أو حالة لعبة "
+                        "صائد الظلال."
+                    ),
+                    color=discord.Color.blurple(),
+                ),
+                view=info_view,
+                ephemeral=True,
+            )
+            info_view.message = await interaction.original_response()
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        await start_game(MenuGameContext(interaction))
+        await interaction.followup.send(
+            "✅ تم فتح تسجيل لعبة صائد الظلال في القناة.",
+            ephemeral=True,
+        )
+
+    async def on_timeout(self) -> None:
+        await disable_view(self, self.message)
+
+
 class GameInfoMenuView(View):
     """Game explanation section containing guide, maps, and status."""
 
@@ -2724,7 +2821,7 @@ class GameInfoMenuView(View):
 
 
 class MainMenuView(View):
-    """Main menu grouping every user-facing action into clear sections."""
+    """Main menu with the requested game-first ordering."""
 
     def __init__(self, player: discord.Member) -> None:
         super().__init__(timeout=300)
@@ -2732,32 +2829,26 @@ class MainMenuView(View):
         self.message: discord.Message | None = None
         options = [
             discord.SelectOption(
-                label="قسم الإدارة",
-                value="admin",
-                description="إعدادات السيرفر وإدارة اللعبة",
+                label="لعبة صائد الظلال",
+                value="shadow_hunter",
+                description="بدء اللعبة، المتجر، القدرات، والشرح",
+                emoji="🌑",
+            ),
+            discord.SelectOption(
+                label="MM2 — قريباً",
+                value="mm2_soon",
+                description="لعبة القاتل والشريف قيد التجهيز",
+                emoji="🔫",
+            ),
+            discord.SelectOption(
+                label="إعدادات السيرفر والألعاب",
+                value="server_games",
+                description="إعدادات صائد الظلال الخاصة بالسيرفر",
                 emoji="⚙️",
-            ),
-            discord.SelectOption(
-                label="القدرات والمتجر والنقاط",
-                value="tools",
-                description="الرصيد والأدوات والقدرات",
-                emoji="🛍️",
-            ),
-            discord.SelectOption(
-                label="شرح اللعبة",
-                value="game_info",
-                description="الشرح والخرائط وحالة اللعبة",
-                emoji="📚",
-            ),
-            discord.SelectOption(
-                label="بدء لعبة",
-                value="start",
-                description="فتح التسجيل لجولة جديدة",
-                emoji="🎮",
             ),
         ]
         select = Select(
-            placeholder="اختر قسماً من القائمة الرئيسية",
+            placeholder="اختر لعبة أو إعدادات السيرفر والألعاب",
             options=options,
             custom_id="menu:main",
         )
@@ -2781,20 +2872,45 @@ class MainMenuView(View):
             return
 
         action = select.values[0]
-        if action == "admin":
+        if action == "shadow_hunter":
+            shadow_view = ShadowHunterMenuView(self.player)
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    title="🌑 لعبة صائد الظلال",
+                    description=(
+                        "اختر ما تريد من لعبة صائد الظلال: بدء لعبة، "
+                        "المتجر والقدرات، أو شرح اللعبة والخرائط."
+                    ),
+                    color=discord.Color.dark_purple(),
+                ),
+                view=shadow_view,
+                ephemeral=True,
+            )
+            shadow_view.message = await interaction.original_response()
+            return
+
+        if action == "mm2_soon":
+            await interaction.response.send_message(
+                "🔫 لعبة MM2 ستتوفر قريباً. يمكنك تشغيلها حالياً بالأمر `!mm2`.",
+                ephemeral=True,
+            )
+            return
+
+        if action == "server_games":
             if not self.player.guild_permissions.manage_guild:
                 await interaction.response.send_message(
-                    "❌ قسم الإدارة متاح فقط لمن يملك صلاحية **إدارة السيرفر**.",
+                    "❌ إعدادات السيرفر والألعاب متاحة فقط لمن يملك صلاحية "
+                    "**إدارة السيرفر**.",
                     ephemeral=True,
                 )
                 return
             settings_view = SettingsView(self.player)
             await interaction.response.send_message(
                 embed=discord.Embed(
-                    title="⚙️ قسم الإدارة",
+                    title="⚙️ إعدادات السيرفر والألعاب",
                     description=(
-                        "اختر أمراً إدارياً من القائمة أسفل الرسالة.\n"
-                        "التغييرات لا يمكن تنفيذها أثناء وجود لعبة جارية."
+                        "اختر إعداداً من القائمة. الإعدادات الحالية تخص لعبة "
+                        "صائد الظلال، ولا يمكن تغييرها أثناء وجود لعبة جارية."
                     ),
                     color=discord.Color.orange(),
                 ).add_field(
@@ -2811,49 +2927,8 @@ class MainMenuView(View):
             settings_view.message = await interaction.original_response()
             return
 
-        if action == "tools":
-            tools_view = ToolsMenuView(self.player)
-            tools_description = (
-                "اختر من القائمة: اعرض نقاطك، اشترِ أداة، "
-                "أو فعّل قدرة واحدة."
-            )
-            if not get_guild_settings(interaction.guild.id).store_points_enabled:
-                tools_description = (
-                    "🚫 المتجر والنقاط محظورة حالياً من إدارة السيرفر.\n"
-                    "يمكنك استخدام خيار **قدراتي** إذا كانت لديك أدوات مملوكة."
-                )
-            await interaction.response.send_message(
-                embed=discord.Embed(
-                    title="🛍️ القدرات والمتجر والنقاط",
-                    description=tools_description,
-                    color=discord.Color.purple(),
-                ),
-                view=tools_view,
-                ephemeral=True,
-            )
-            tools_view.message = await interaction.original_response()
-            return
-
-        if action == "game_info":
-            info_view = GameInfoMenuView(self.player)
-            await interaction.response.send_message(
-                embed=discord.Embed(
-                    title="📚 قسم شرح اللعبة",
-                    description=(
-                        "اختر شرح اللعبة أو الخرائط والأماكن أو حالة السيرفر."
-                    ),
-                    color=discord.Color.blurple(),
-                ),
-                view=info_view,
-                ephemeral=True,
-            )
-            info_view.message = await interaction.original_response()
-            return
-
-        await interaction.response.defer(ephemeral=True)
-        await start_game(MenuGameContext(interaction))
-        await interaction.followup.send(
-            "✅ تم فتح تسجيل اللعبة في القناة.",
+        await interaction.response.send_message(
+            "اختر قسماً من القائمة الرئيسية.",
             ephemeral=True,
         )
 
@@ -2863,10 +2938,10 @@ class MainMenuView(View):
 
 def build_main_menu_embed() -> discord.Embed:
     return discord.Embed(
-        title="🌑 قائمة صائد الظلال",
+        title="🎮 قائمة الألعاب",
         description=(
-            "كل وظائف البوت موجودة هنا في أقسام واضحة.\n"
-            "اختر القسم المناسب من القائمة أسفل الرسالة."
+            "اختر اللعبة أو إعدادات السيرفر والألعاب من القائمة.\n"
+            "الترتيب: صائد الظلال، ثم MM2 قريباً، ثم الإعدادات."
         ),
         color=discord.Color.dark_purple(),
     )

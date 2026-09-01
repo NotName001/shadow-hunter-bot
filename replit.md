@@ -33,7 +33,7 @@
 - One active round per Discord server prevents overlapping games and confusing button interactions. The registration panel shows a live countdown and lets the original starter cancel it, or any member with the configured start role when one is set.
 - Active round state and server settings are intentionally in memory; restarting the process clears them.
 - Player points and purchased tools are persisted in a local JSON file, so the reward wallet survives bot restarts without adding database setup.
-- All user-facing actions are exposed through the `!منيو` select-menu hub, grouped into administration, tools/points, and game information. The old text commands are intentionally not registered; `!صائد` is retained as the direct game-start shortcut.
+- All user-facing actions are exposed through the `!منيو`/`!قائمة` hub in the order Shadow Hunter, MM2 soon, then server and game settings. Shadow Hunter contains its store, points, abilities, and guide; `!صائد` remains the direct start shortcut.
 - `DISCORD_BOT_TOKEN` is read at startup from Replit Secrets; `DISCORD_TOKEN` remains a legacy fallback for compatibility.
 - Role instructions and location confirmations use Discord ephemeral responses in the same channel; public game boards show location names and buttons without revealing any player's selected location, and the bot does not send game instructions by DM.
 - Server settings are held in memory per guild. Managers can assign a start role, change the player cap, configure 1–5 hunters, toggle random spot assignment for hiders who miss the hiding deadline, and block or allow the store and points section through the administration section of `!منيو`.
