@@ -18,9 +18,6 @@ import discord
 from discord.ext import commands
 from discord.ui import Button, Modal, RoleSelect, Select, TextInput, View
 
-from mm2_game import setup_mm2
-
-
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -122,6 +119,22 @@ active_guilds: set[int] = set()
 guild_settings: dict[int, GuildSettings] = {}
 player_stats: dict[int, PlayerStats] = {}
 armed_abilities: dict[int, str] = {}
+GameMenuHandler = Callable[
+    [discord.Interaction, discord.Member],
+    Awaitable[None],
+]
+additional_game_menu_options: list[discord.SelectOption] = []
+additional_game_menu_handlers: dict[str, GameMenuHandler] = {}
+
+
+def register_game_menu_option(
+    option: discord.SelectOption,
+    handler: GameMenuHandler,
+) -> None:
+    """Allow an independent game module to add its own main-menu entry."""
+
+    additional_game_menu_options.append(option)
+    additional_game_menu_handlers[option.value] = handler
 
 
 def load_player_stats() -> None:
@@ -303,15 +316,6 @@ def can_start_game(member: discord.Member, settings: GuildSettings) -> bool:
     return settings.start_role_id is None or any(
         role.id == settings.start_role_id for role in member.roles
     )
-
-
-def can_start_any_game(member: discord.Member) -> bool:
-    """Apply the shared server start-role rule to every registered game."""
-
-    return can_start_game(member, get_guild_settings(member.guild.id))
-
-
-setup_mm2(bot, active_guilds, can_start_any_game)
 
 
 async def disable_view(view: View, message: discord.Message | None) -> None:
@@ -591,13 +595,13 @@ class SettingsView(View):
             discord.SelectOption(
                 label="عام — تعيين رتبة بدء جميع الألعاب",
                 value="role_set",
-                description="تطبق على صائد الظلال وMM2 وأي ألعاب مستقبلية",
+                description="تطبق على كل الألعاب الحالية والمستقبلية",
                 emoji="👑",
             ),
             discord.SelectOption(
                 label="عام — إزالة رتبة بدء جميع الألعاب",
                 value="role_remove",
-                description="السماح لأي عضو ببدء صائد الظلال وMM2",
+                description="السماح لأي عضو ببدء كل الألعاب",
                 emoji="🚫",
             ),
             discord.SelectOption(
@@ -782,7 +786,7 @@ class SettingsView(View):
                     title="⚙️ إعدادات السيرفر والألعاب الحالية",
                     description=(
                         "👑 **إعداد عام لكل الألعاب:** رتبة بدء اللعبة تطبق على "
-                        "صائد الظلال وMM2.\n"
+                        "كل الألعاب الحالية والمستقبلية.\n"
                         "🌑 **إعدادات صائد الظلال:** اللاعبون، الصيادون، "
                         "المتجر والنقاط، والمكان العشوائي.\n\n"
                         + settings_text(interaction.guild, settings)
@@ -804,7 +808,7 @@ class SettingsView(View):
             role_view = RoleSettingsView(self)
             await interaction.response.send_message(
                 "👑 اختر الرتبة المسموح لها ببدء **جميع الألعاب** "
-                "(صائد الظلال وMM2 والألعاب المستقبلية):",
+                "(كل الألعاب الحالية والمستقبلية):",
                 view=role_view,
                 ephemeral=True,
             )
@@ -2849,12 +2853,7 @@ class MainMenuView(View):
                 description="بدء اللعبة، المتجر، القدرات، والشرح",
                 emoji="🌑",
             ),
-            discord.SelectOption(
-                label="MM2 — قريباً",
-                value="mm2_soon",
-                description="لعبة القاتل والشريف قيد التجهيز",
-                emoji="🔫",
-            ),
+            *additional_game_menu_options,
             discord.SelectOption(
                 label="إعدادات السيرفر والألعاب",
                 value="server_games",
@@ -2904,13 +2903,6 @@ class MainMenuView(View):
             shadow_view.message = await interaction.original_response()
             return
 
-        if action == "mm2_soon":
-            await interaction.response.send_message(
-                "🔫 لعبة MM2 ستتوفر قريباً. يمكنك تشغيلها حالياً بالأمر `!mm2`.",
-                ephemeral=True,
-            )
-            return
-
         if action == "server_games":
             if not self.player.guild_permissions.manage_guild:
                 await interaction.response.send_message(
@@ -2942,6 +2934,11 @@ class MainMenuView(View):
             settings_view.message = await interaction.original_response()
             return
 
+        game_handler = additional_game_menu_handlers.get(action)
+        if game_handler is not None:
+            await game_handler(interaction, self.player)
+            return
+
         await interaction.response.send_message(
             "اختر قسماً من القائمة الرئيسية.",
             ephemeral=True,
@@ -2956,7 +2953,7 @@ def build_main_menu_embed() -> discord.Embed:
         title="🎮 قائمة الألعاب",
         description=(
             "اختر اللعبة أو إعدادات السيرفر والألعاب من القائمة.\n"
-            "الترتيب: صائد الظلال، ثم MM2 قريباً، ثم الإعدادات."
+            "تظهر الألعاب المتاحة أولاً، ثم إعدادات السيرفر والألعاب."
         ),
         color=discord.Color.dark_purple(),
     )

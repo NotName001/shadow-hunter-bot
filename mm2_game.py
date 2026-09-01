@@ -698,6 +698,11 @@ def setup_mm2(
     bot: Bot,
     blocked_guilds: set[int] | None = None,
     can_start_game: Callable[[discord.Member], bool] | None = None,
+    register_menu_option: Callable[
+        [discord.SelectOption, Callable[[discord.Interaction, discord.Member], Awaitable[None]]],
+        None,
+    ]
+    | None = None,
 ) -> None:
     """Register the !mm2 command on the existing bot."""
 
@@ -706,6 +711,27 @@ def setup_mm2(
 
     active_mm2_guilds: set[int] = set()
     blocked_guilds = blocked_guilds if blocked_guilds is not None else set()
+
+    if register_menu_option is not None:
+        async def show_mm2_menu_notice(
+            interaction: discord.Interaction,
+            player: discord.Member,
+        ) -> None:
+            await interaction.response.send_message(
+                "🔫 لعبة MM2 ستتوفر قريباً في القائمة. يمكنك تشغيلها حالياً "
+                "بالأمر `!mm2`.",
+                ephemeral=True,
+            )
+
+        register_menu_option(
+            discord.SelectOption(
+                label="MM2 — قريباً",
+                value="mm2_soon",
+                description="لعبة القاتل والشريف قيد التجهيز",
+                emoji="🔫",
+            ),
+            show_mm2_menu_notice,
+        )
 
     @bot.command(name="mm2")
     @commands.guild_only()

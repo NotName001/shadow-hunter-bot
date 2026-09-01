@@ -24,8 +24,9 @@
 
 ## Where things live
 
-- `shadow-hunter-bot/discord_bot.py` — game phases, Discord views, and commands
-- `mm2_game.py` — lightweight MM2 game, registration, roles, actions, and public announcements
+- `shadow-hunter-bot/discord_bot.py` — Shadow Hunter game phases, views, settings, and commands
+- `mm2_game.py` — independent MM2 game, registration, roles, actions, and public announcements
+- `main.py` — composition entrypoint that registers the independent game modules and their menu entries
 - `shadow-hunter-bot/requirements.txt` — Python dependency
 
 ## Architecture decisions
