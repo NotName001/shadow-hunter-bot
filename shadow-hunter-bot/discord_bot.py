@@ -122,7 +122,6 @@ active_guilds: set[int] = set()
 guild_settings: dict[int, GuildSettings] = {}
 player_stats: dict[int, PlayerStats] = {}
 armed_abilities: dict[int, str] = {}
-setup_mm2(bot, active_guilds)
 
 
 def load_player_stats() -> None:
@@ -304,6 +303,15 @@ def can_start_game(member: discord.Member, settings: GuildSettings) -> bool:
     return settings.start_role_id is None or any(
         role.id == settings.start_role_id for role in member.roles
     )
+
+
+def can_start_any_game(member: discord.Member) -> bool:
+    """Apply the shared server start-role rule to every registered game."""
+
+    return can_start_game(member, get_guild_settings(member.guild.id))
+
+
+setup_mm2(bot, active_guilds, can_start_any_game)
 
 
 async def disable_view(view: View, message: discord.Message | None) -> None:
@@ -575,31 +583,31 @@ class SettingsView(View):
         self.message: discord.Message | None = None
         options = [
             discord.SelectOption(
-                label="عرض الإعدادات الحالية",
+                label="عام — عرض إعدادات السيرفر والألعاب",
                 value="show",
-                description="عرض إعدادات اللعبة الحالية",
+                description="معرفة نطاق كل إعداد وقيمته الحالية",
                 emoji="📋",
             ),
             discord.SelectOption(
-                label="تعيين رتبة بدء اللعبة",
+                label="عام — تعيين رتبة بدء جميع الألعاب",
                 value="role_set",
-                description="اختر الرتبة المسموح لها ببدء اللعبة",
+                description="تطبق على صائد الظلال وMM2 وأي ألعاب مستقبلية",
                 emoji="👑",
             ),
             discord.SelectOption(
-                label="إزالة رتبة بدء اللعبة",
+                label="عام — إزالة رتبة بدء جميع الألعاب",
                 value="role_remove",
-                description="السماح لأي عضو ببدء اللعبة",
+                description="السماح لأي عضو ببدء صائد الظلال وMM2",
                 emoji="🚫",
             ),
             discord.SelectOption(
-                label="تغيير الحد الأقصى للاعبين",
+                label="صائد الظلال — الحد الأقصى للاعبين",
                 value="players",
                 description=f"من {MIN_PLAYERS} إلى {MAX_CONFIGURED_PLAYERS} لاعباً",
                 emoji="👥",
             ),
             discord.SelectOption(
-                label="تغيير عدد الصيادين",
+                label="صائد الظلال — عدد الصيادين",
                 value="hunters",
                 description=f"من 1 إلى {MAX_CONFIGURED_HUNTERS} صيادين",
                 emoji="👹",
@@ -611,15 +619,15 @@ class SettingsView(View):
                 emoji="🛍️",
             ),
             discord.SelectOption(
-                label="تفعيل/تعطيل المكان العشوائي",
+                label="صائد الظلال — المكان العشوائي",
                 value="random_assignment",
-                description="تبديل تعيين مكان لمن لم يختر مكاناً",
+                description="تعيين مكان لمن لم يختر مكاناً في الوقت المحدد",
                 emoji="🎲",
             ),
             discord.SelectOption(
-                label="إعادة الإعدادات الافتراضية",
+                label="عام — إعادة إعدادات السيرفر والألعاب",
                 value="reset",
-                description="إرجاع إعدادات هذا السيرفر للوضع الافتراضي",
+                description="إرجاع الإعدادات العامة وإعدادات صائد الظلال",
                 emoji="🔄",
             ),
         ]
@@ -771,8 +779,14 @@ class SettingsView(View):
         if action == "show":
             await interaction.response.send_message(
                 embed=discord.Embed(
-                    title="⚙️ إعدادات السيرفر الحالية",
-                    description=settings_text(interaction.guild, settings),
+                    title="⚙️ إعدادات السيرفر والألعاب الحالية",
+                    description=(
+                        "👑 **إعداد عام لكل الألعاب:** رتبة بدء اللعبة تطبق على "
+                        "صائد الظلال وMM2.\n"
+                        "🌑 **إعدادات صائد الظلال:** اللاعبون، الصيادون، "
+                        "المتجر والنقاط، والمكان العشوائي.\n\n"
+                        + settings_text(interaction.guild, settings)
+                    ),
                     color=discord.Color.blurple(),
                 ),
                 ephemeral=True,
@@ -789,7 +803,8 @@ class SettingsView(View):
         if action == "role_set":
             role_view = RoleSettingsView(self)
             await interaction.response.send_message(
-                "👑 اختر الرتبة المسموح لها باستخدام خيار **بدء لعبة** من القائمة:",
+                "👑 اختر الرتبة المسموح لها ببدء **جميع الألعاب** "
+                "(صائد الظلال وMM2 والألعاب المستقبلية):",
                 view=role_view,
                 ephemeral=True,
             )
@@ -799,7 +814,7 @@ class SettingsView(View):
         if action == "role_remove":
             settings.start_role_id = None
             await interaction.response.send_message(
-                "✅ تم إلغاء شرط الرتبة، ويمكن لأي عضو بدء اللعبة.",
+                "✅ تم إلغاء شرط الرتبة، ويمكن لأي عضو بدء جميع الألعاب.",
                 ephemeral=True,
             )
             return
@@ -840,7 +855,7 @@ class SettingsView(View):
         settings = GuildSettings()
         guild_settings[self.guild_id] = settings
         await interaction.response.send_message(
-            "✅ تمت إعادة إعدادات السيرفر للوضع الافتراضي.",
+            "✅ تمت إعادة إعدادات السيرفر والألعاب للوضع الافتراضي.",
             ephemeral=True,
         )
 
@@ -2540,12 +2555,12 @@ def settings_text(guild: discord.Guild, settings: GuildSettings) -> str:
     role = guild.get_role(settings.start_role_id) if settings.start_role_id else None
     role_text = role.mention if role else "أي عضو"
     return (
-        f"• الحد الأقصى للاعبين: **{settings.max_players}**\n"
-        f"• عدد الصيادين في كل جولة: **{settings.hunter_count}**\n"
-        f"• المسموح له ببدء اللعبة: **{role_text}**\n"
-        "• تعيين مكان عشوائي لمن لم يختر: **"
+        f"• عام — المسموح له ببدء جميع الألعاب: **{role_text}**\n"
+        f"• صائد الظلال — الحد الأقصى للاعبين: **{settings.max_players}**\n"
+        f"• صائد الظلال — عدد الصيادين في كل جولة: **{settings.hunter_count}**\n"
+        "• صائد الظلال — تعيين مكان عشوائي لمن لم يختر: **"
         f"{'مفعّل' if settings.auto_assign_random_spot else 'معطّل'}**\n"
-        "• المتجر والنقاط: **"
+        "• صائد الظلال — المتجر والنقاط: **"
         f"{'مفعّل' if settings.store_points_enabled else 'محظور'}**"
     )
 

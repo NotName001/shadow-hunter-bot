@@ -697,6 +697,7 @@ async def run_mm2_game(
 def setup_mm2(
     bot: Bot,
     blocked_guilds: set[int] | None = None,
+    can_start_game: Callable[[discord.Member], bool] | None = None,
 ) -> None:
     """Register the !mm2 command on the existing bot."""
 
@@ -711,14 +712,26 @@ def setup_mm2(
     async def start_mm2(ctx: commands.Context[Bot]) -> None:
         if ctx.guild is None:
             return
+        if (
+            can_start_game is not None
+            and isinstance(ctx.author, discord.Member)
+            and not can_start_game(ctx.author)
+        ):
+            await ctx.send(
+                "❌ لا تملك صلاحية بدء الألعاب. تحتاج إلى رتبة بدء الألعاب "
+                "المحددة في إعدادات السيرفر."
+            )
+            return
         if ctx.guild.id in active_mm2_guilds or ctx.guild.id in blocked_guilds:
             await ctx.send("⚠️ توجد لعبة جارية بالفعل في هذا السيرفر.")
             return
 
         active_mm2_guilds.add(ctx.guild.id)
+        blocked_guilds.add(ctx.guild.id)
 
         async def release_game() -> None:
             active_mm2_guilds.discard(ctx.guild.id)
+            blocked_guilds.discard(ctx.guild.id)
 
         join_view = MM2JoinView(ctx, release_game)
         try:
