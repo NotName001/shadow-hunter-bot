@@ -105,7 +105,7 @@ class MM2RoleAccessView(View):
         self.private_embeds: dict[int, discord.Embed] = {}
 
     @discord.ui.button(
-        label="فتح دورك وقدراتك",
+        label="إعادة فتح دورك",
         style=discord.ButtonStyle.primary,
         custom_id="mm2:reveal-role",
     )
@@ -130,13 +130,7 @@ class MM2RoleAccessView(View):
 
         player_id = interaction.user.id
         is_first_reveal = player_id not in self.private_views
-        if is_first_reveal:
-            embed, private_view = self.game.build_private_panel(interaction.user)
-            self.private_embeds[player_id] = embed
-            self.private_views[player_id] = private_view
-        else:
-            embed = self.private_embeds[player_id]
-            private_view = self.private_views[player_id]
+        embed, private_view = self.get_private_panel(interaction.user)
 
         if private_view is None:
             await interaction.response.send_message(
@@ -156,6 +150,16 @@ class MM2RoleAccessView(View):
                 interaction.user,
                 private_view,
             )
+
+    def get_private_panel(
+        self,
+        player: discord.Member,
+    ) -> tuple[discord.Embed, View | None]:
+        if player.id not in self.private_views:
+            embed, private_view = self.game.build_private_panel(player)
+            self.private_embeds[player.id] = embed
+            self.private_views[player.id] = private_view
+        return self.private_embeds[player.id], self.private_views[player.id]
 
     async def on_timeout(self) -> None:
         await disable_view(self, self.message)
@@ -213,6 +217,7 @@ class MM2JoinView(View):
         self.ctx = ctx
         self.release_game = release_game
         self.players: list[discord.Member] = []
+        self.player_interactions: dict[int, discord.Interaction] = {}
         self.message: discord.Message | None = None
         self.started = False
         self.cancelled = False
@@ -283,6 +288,7 @@ class MM2JoinView(View):
             return
 
         self.players.append(interaction.user)
+        self.player_interactions[interaction.user.id] = interaction
         await interaction.response.send_message(
             f"تم انضمامك إلى MM2 ({len(self.players)}/{MM2_MAX_PLAYERS}).",
             ephemeral=True,
@@ -317,6 +323,7 @@ class MM2JoinView(View):
             return
 
         self.players.remove(interaction.user)
+        self.player_interactions.pop(interaction.user.id, None)
         await interaction.response.send_message(
             "خرجت من لعبة MM2 ويمكنك الانضمام مرة أخرى.",
             ephemeral=True,
@@ -390,7 +397,12 @@ class MM2JoinView(View):
             )
             await self.release_game()
             return
-        await run_mm2_game(self.ctx, self.players, self.release_game)
+        await run_mm2_game(
+            self.ctx,
+            self.players,
+            self.release_game,
+            self.player_interactions,
+        )
 
     async def on_timeout(self) -> None:
         await self.finish_registration()
@@ -401,8 +413,11 @@ class MM2Game:
     ctx: commands.Context[Bot]
     players: list[discord.Member]
     release_game: Callable[[], Awaitable[None]]
+    player_interactions: dict[int, discord.Interaction] | None = None
 
     def __post_init__(self) -> None:
+        if self.player_interactions is None:
+            self.player_interactions = {}
         self.player_ids = {player.id for player in self.players}
         self.killer, self.sheriff = random.sample(self.players, 2)
         self.alive: set[discord.Member] = set(self.players)
@@ -479,8 +494,9 @@ class MM2Game:
             embed=discord.Embed(
                 title="🔫 MM2 — الأدوار سرية",
                 description=(
-                    "اضغط **فتح دورك وقدراتك** لمعرفة دورك في رسالة مخفية "
+                    "تم إرسال دور كل لاعب له تلقائياً برسالة **Only you see this** "
                     "داخل نفس الروم.\n"
+                    "إذا اختفت رسالتك، استخدم زر **إعادة فتح دورك**.\n"
                     "لا تكشف دورك لبقية اللاعبين."
                 ),
                 color=discord.Color.red(),
@@ -488,7 +504,35 @@ class MM2Game:
             view=self.role_access,
         )
         self.role_access.message = self.role_access_message
+        await self.send_initial_roles()
         self.action_task = asyncio.create_task(self._action_timeout())
+
+    async def send_initial_roles(self) -> None:
+        """Send each role privately through the player's join interaction."""
+
+        if self.role_access is None:
+            return
+        for player in self.players:
+            interaction = self.player_interactions.get(player.id)
+            if interaction is None:
+                continue
+            embed, private_view = self.role_access.get_private_panel(player)
+            try:
+                if private_view is None:
+                    await interaction.followup.send(
+                        embed=embed,
+                        ephemeral=True,
+                    )
+                else:
+                    private_view.message = await interaction.followup.send(
+                        embed=embed,
+                        view=private_view,
+                        ephemeral=True,
+                        wait=True,
+                    )
+                await self.register_private_view(player, private_view)
+            except discord.HTTPException:
+                continue
 
     async def _action_timeout(self) -> None:
         try:
@@ -644,8 +688,9 @@ async def run_mm2_game(
     ctx: commands.Context[Bot],
     players: list[discord.Member],
     release_game: Callable[[], Awaitable[None]],
+    player_interactions: dict[int, discord.Interaction] | None = None,
 ) -> None:
-    game = MM2Game(ctx, players, release_game)
+    game = MM2Game(ctx, players, release_game, player_interactions)
     await game.start()
 
 
