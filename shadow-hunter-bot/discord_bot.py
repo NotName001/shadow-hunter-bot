@@ -18,6 +18,8 @@ import discord
 from discord.ext import commands
 from discord.ui import Button, Modal, RoleSelect, Select, TextInput, View
 
+from mm2_game import setup_mm2
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -120,6 +122,7 @@ active_guilds: set[int] = set()
 guild_settings: dict[int, GuildSettings] = {}
 player_stats: dict[int, PlayerStats] = {}
 armed_abilities: dict[int, str] = {}
+setup_mm2(bot, active_guilds)
 
 
 def load_player_stats() -> None:

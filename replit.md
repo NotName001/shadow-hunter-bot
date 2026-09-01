@@ -5,7 +5,7 @@
 ## Run & Operate
 
 - `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `python shadow-hunter-bot/discord_bot.py` — run the Discord bot
+- `python main.py` — run the Discord bot
 - `pnpm run typecheck` — full typecheck across all packages
 - `pnpm run build` — typecheck + build all packages
 - `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
@@ -25,6 +25,7 @@
 ## Where things live
 
 - `shadow-hunter-bot/discord_bot.py` — game phases, Discord views, and commands
+- `mm2_game.py` — lightweight MM2 game, registration, roles, actions, and public announcements
 - `shadow-hunter-bot/requirements.txt` — Python dependency
 
 ## Architecture decisions
@@ -38,6 +39,7 @@
 - Server settings are held in memory per guild. Managers can assign a start role, change the player cap, configure 1–5 hunters, toggle random spot assignment for hiders who miss the hiding deadline, and block or allow the store and points section through the administration section of `!منيو`.
 - Each hunt result opens an 8-second public relocation board for surviving hiders; their new location is confirmed privately, then the public hunter location board stays available for the next attempt.
 - Registration capacity expands only within the current game when full: it adds up to 5 player slots and one hunter, capped by the configured limits; the second round uses the same expanded roster and hunter count without changing guild settings.
+- MM2 is registered as a separate lightweight game with `!mm2`: one killer, one sheriff with one shot, and innocents. Its role panels and actions are ephemeral in the same channel; sheriff-death confirmation is a public one-click button.
 
 ## Product
 

@@ -4,3 +4,4 @@
 - [Public location flow](public-location-flow.md) — show location controls publicly while keeping each selection ephemeral; reopen hider movement between hunter attempts.
 - [Registration timeout](registration-timeout.md) — the registration countdown starts the game directly; Discord View timeout remains only a guarded fallback.
 - [Hunt round windows](hunt-round-windows.md) — after hider relocation, send a fresh private search window without resetting hunter state.
+- [MM2 game](mm2-game.md) — keep the lightweight killer/sheriff/innocent game separate from Shadow Hunter and use ephemeral role panels.
