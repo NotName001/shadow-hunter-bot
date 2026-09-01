@@ -119,22 +119,6 @@ active_guilds: set[int] = set()
 guild_settings: dict[int, GuildSettings] = {}
 player_stats: dict[int, PlayerStats] = {}
 armed_abilities: dict[int, str] = {}
-GameMenuHandler = Callable[
-    [discord.Interaction, discord.Member],
-    Awaitable[None],
-]
-additional_game_menu_options: list[discord.SelectOption] = []
-additional_game_menu_handlers: dict[str, GameMenuHandler] = {}
-
-
-def register_game_menu_option(
-    option: discord.SelectOption,
-    handler: GameMenuHandler,
-) -> None:
-    """Allow an independent game module to add its own main-menu entry."""
-
-    additional_game_menu_options.append(option)
-    additional_game_menu_handlers[option.value] = handler
 
 
 def load_player_stats() -> None:
